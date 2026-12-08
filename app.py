@@ -38,65 +38,83 @@ def cargar_datos():
             datos.append(fila_limpia)
     return encabezados, datos
 
+def es_numero(v):
+    try:
+        return float(str(v).replace(",", "").replace(" ", ""))
+    except:
+        return None
+
 HTML = """
 <!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Control Fixtures V6</title>
+<title>Control Fixtures V5</title>
 <style>
 * { box-sizing: border-box; }
-body { font-family: 'Segoe UI', Arial, sans-serif; background: #0f172a; margin: 0; padding: 0; color: #e2e8f0; }
-.top { background: linear-gradient(135deg, #2563eb, #7c3aed); padding: 22px 18px 18px; text-align: center; position: sticky; top: 0; z-index: 10; }
-.top h1 { margin: 0; font-size: 26px; letter-spacing: .5px; }
-.top p { margin: 6px 0 0; opacity: .9; font-size: 13px; }
+body { font-family: 'Segoe UI', Arial, sans-serif; background: #f1f5f9; margin: 0; color: #0f172a; }
+.top { background: white; border-bottom: 1px solid #e2e8f0; padding: 18px; text-align: center; position: sticky; top: 0; z-index: 10; }
+.top h1 { margin: 0; font-size: 24px; }
+.top p { margin: 5px 0 0; color: #64748b; font-size: 13px; }
 .wrap { max-width: 1150px; margin: 16px auto; padding: 0 12px 30px; }
-.cards { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin-bottom: 14px; }
-.card { background: #1e293b; border-radius: 14px; padding: 14px; text-align: center; border: 1px solid #334155; }
+.alerta { background: #fee2e2; border: 2px solid #dc2626; color: #991b1b; padding: 14px; border-radius: 12px; font-weight: 800; text-align: center; margin-bottom: 12px; font-size: 15px; }
+.ok-msg { background: #dcfce7; border: 1px solid #22c55e; color: #166534; padding: 12px; border-radius: 12px; font-weight: 700; text-align: center; margin-bottom: 12px; }
+.cards { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+.card { background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px; text-align: center; }
 .card b { font-size: 26px; display: block; }
-.card span { font-size: 12px; color: #94a3b8; text-transform: uppercase; letter-spacing: .5px; }
-.card.verde b { color: #22c55e; }
-.card.rojo b { color: #f87171; }
-.barra { background: #1e293b; border: 1px solid #334155; border-radius: 14px; padding: 12px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.barra input[type="text"] { flex: 1; min-width: 180px; padding: 11px; border-radius: 10px; border: 1px solid #475569; background: #0f172a; color: white; outline: none; }
-button, .btn { padding: 11px 14px; border: none; border-radius: 10px; cursor: pointer; font-weight: 700; font-size: 13px; }
+.card span { font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: .5px; }
+.progreso-box { background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+.progreso-top { display: flex; justify-content: space-between; font-weight: 800; font-size: 14px; }
+.progreso-fondo { background: #e2e8f0; height: 18px; border-radius: 20px; overflow: hidden; margin-top: 10px; }
+.progreso { background: linear-gradient(90deg, #22c55e, #2563eb); height: 100%; transition: .3s; display: flex; align-items: center; justify-content: center; color: white; font-size: 11px; font-weight: 800; }
+.barra { background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.barra input[type="text"] { flex: 1; min-width: 180px; padding: 11px; border-radius: 10px; border: 1px solid #cbd5e1; outline: none; }
+button { padding: 11px 14px; border: none; border-radius: 10px; cursor: pointer; font-weight: 700; font-size: 13px; }
 .btn-azul { background: #2563eb; color: white; }
 .btn-rojo { background: #dc2626; color: white; }
-.btn-gris { background: #334155; color: white; }
-.progreso-wrap { background: #1e293b; border: 1px solid #334155; border-radius: 14px; padding: 12px 14px; margin-top: 12px; }
-.progreso-fondo { background: #334155; height: 12px; border-radius: 20px; overflow: hidden; margin-top: 8px; }
-.progreso { background: linear-gradient(90deg, #22c55e, #2563eb); height: 100%; transition: .3s; }
-.tabla-wrap { background: #1e293b; border: 1px solid #334155; border-radius: 14px; overflow: hidden; margin-top: 12px; }
+.tabla-wrap { background: white; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; margin-top: 12px; overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; }
-th { background: #020617; padding: 11px 8px; text-align: left; font-size: 12px; text-transform: uppercase; color: #94a3b8; }
-td { padding: 10px 8px; border-top: 1px solid #334155; font-size: 14px; }
-tr.hecho { background: #14532d !important; }
-tr.hecho td { opacity: .75; text-decoration: line-through; }
+th { background: #0f172a; color: white; padding: 11px 8px; text-align: left; font-size: 12px; text-transform: uppercase; }
+td { padding: 10px 8px; border-top: 1px solid #e2e8f0; font-size: 14px; }
+tr.hecho { background: #dcfce7 !important; }
+tr.excedido { background: #fee2e2 !important; }
+tr.excedido td { color: #991b1b; font-weight: 600; }
 input[type="checkbox"] { width: 22px; height: 22px; accent-color: #22c55e; cursor: pointer; }
-.badge { padding: 4px 8px; border-radius: 20px; font-size: 11px; font-weight: 700; }
-.badge-ok { background: #22c55e; color: #052e16; }
-.badge-no { background: #334155; color: #e2e8f0; }
-.oculto { display: none; }
-@media (max-width: 600px) { .cards { grid-template-columns: 1fr 1fr 1fr; } .card b { font-size: 20px; } }
+.badge { padding: 4px 8px; border-radius: 20px; font-size: 11px; font-weight: 800; white-space: nowrap; }
+.badge-ok { background: #22c55e; color: white; }
+.badge-no { background: #e2e8f0; color: #334155; }
+.badge-alert { background: #dc2626; color: white; }
 </style>
 </head>
 <body>
 <div class="top">
-<h1>⚡ CONTROL FIXTURES V6</h1>
-<p>Control de activaciones • 51 fixtures</p>
+<h1>📋 CONTROL FIXTURES V5</h1>
+<p>Control de activaciones • Límite 60,000</p>
 </div>
 <div class="wrap">
+
+{% if excedidos > 0 %}
+<div class="alerta">⚠️ ¡ALERTA! {{ excedidos }} fixture(s) EXCEDEN las 60,000 activaciones. ¡Revisa urgente!</div>
+{% else %}
+<div class="ok-msg">✅ Ningún fixture excede las 60,000 activaciones</div>
+{% endif %}
+
 <div class="cards">
 <div class="card"><b>{{ total }}</b><span>Total</span></div>
-<div class="card verde"><b>{{ hechos }}</b><span>Hechos ✔</span></div>
-<div class="card rojo"><b>{{ total - hechos }}</b><span>Faltan</span></div>
+<div class="card"><b style="color:#16a34a;">{{ hechos }}</b><span>Hechos ✔</span></div>
+<div class="card"><b style="color:#dc2626;">{{ total - hechos }}</b><span>Faltan</span></div>
+</div>
+
+<div class="progreso-box">
+<div class="progreso-top"><span>Avance de revisión</span><span>{{ porc }}% — {{ hechos }} de {{ total }}</span></div>
+<div class="progreso-fondo"><div class="progreso" style="width: {{ porc }}%">{{ porc }}%</div></div>
 </div>
 
 <div class="barra">
 <input type="text" id="buscador" placeholder="🔍 Buscar por Fix ID, Producto, Autofile..." onkeyup="filtrar()">
 <form action="/upload" method="post" enctype="multipart/form-data" style="display:flex; gap:6px;">
-<input type="file" name="archivo" accept=".xlsx" required style="color:white; font-size:12px; max-width:180px;">
+<input type="file" name="archivo" accept=".xlsx" required style="font-size:12px; max-width:180px;">
 <button class="btn-azul" type="submit">Subir Excel</button>
 </form>
 <form action="/limpiar" method="post" onsubmit="return confirm('¿Borrar todos los checks?')">
@@ -104,26 +122,22 @@ input[type="checkbox"] { width: 22px; height: 22px; accent-color: #22c55e; curso
 </form>
 </div>
 
-<div class="progreso-wrap">
-<b>{{ porc }}% completado</b> • {{ hechos }} de {{ total }} fixtures
-<div class="progreso-fondo"><div class="progreso" style="width: {{ porc }}%"></div></div>
-</div>
-
 {% if encabezados %}
 <div class="tabla-wrap">
 <table id="tabla">
-<tr><th>✔</th><th>Estado</th>{% for h in encabezados %}<th>{{ h }}</th>{% endfor %}</tr>
-{% for idx, fila in datos %}
-<tr id="fila-{{ idx }}" class="{% if estado.get(idx|string) %}hecho{% endif %}">
-<td><input type="checkbox" {% if estado.get(idx|string) %}checked{% endif %} onchange="cambiar({{ idx }}, this.checked)"></td>
-<td>{% if estado.get(idx|string) %}<span class="badge badge-ok">HECHO</span>{% else %}<span class="badge badge-no">PENDIENTE</span>{% endif %}</td>
-{% for c in fila %}<td>{{ c }}</td>{% endfor %}
+<tr><th>✔</th><th>Estado</th><th>Alerta</th>{% for h in encabezados %}<th>{{ h }}</th>{% endfor %}</tr>
+{% for item in datos_info %}
+<tr id="fila-{{ item.idx }}" class="{% if item.hecho %}hecho{% endif %} {% if item.excedido %}excedido{% endif %}">
+<td><input type="checkbox" {% if item.hecho %}checked{% endif %} onchange="cambiar({{ item.idx }}, this.checked)"></td>
+<td>{% if item.hecho %}<span class="badge badge-ok">HECHO</span>{% else %}<span class="badge badge-no">PENDIENTE</span>{% endif %}</td>
+<td>{% if item.excedido %}<span class="badge badge-alert">⚠️ EXCEDE 60k</span>{% else %}<span style="color:#94a3b8; font-size:12px;">—</span>{% endif %}</td>
+{% for c in item.fila %}<td>{{ c }}</td>{% endfor %}
 </tr>
 {% endfor %}
 </table>
 </div>
 {% else %}
-<p style="text-align:center; margin-top:20px;">No hay Excel cargado todavía. Sube tu archivo arriba.</p>
+<p style="text-align:center;">No hay Excel cargado. Sube tu archivo arriba.</p>
 {% endif %}
 </div>
 <script>
@@ -132,8 +146,7 @@ function cambiar(idx, valor) {
 }
 function filtrar() {
   let texto = document.getElementById('buscador').value.toLowerCase();
-  let filas = document.querySelectorAll('#tabla tr[id^="fila-"]');
-  filas.forEach(f => { f.style.display = f.innerText.toLowerCase().includes(texto) ? '' : 'none'; });
+  document.querySelectorAll('#tabla tr[id^="fila-"]').forEach(f => { f.style.display = f.innerText.toLowerCase().includes(texto) ? '' : 'none'; });
 }
 </script>
 </body>
@@ -147,8 +160,30 @@ def index():
     hechos = sum(1 for v in estado.values() if v)
     total = len(datos)
     porc = int((hechos / total * 100)) if total > 0 else 0
-    datos_con_idx = list(enumerate(datos))
-    return render_template_string(HTML, encabezados=encabezados, datos=datos_con_idx, estado=estado, total=total, hechos=hechos, porc=porc)
+
+    # Buscar columnas Activaciones y Max_Activaciones
+    idx_act = -1
+    idx_max = -1
+    for i, h in enumerate(encabezados):
+        hl = h.lower()
+        if "activaciones" in hl and "max" not in hl:
+            idx_act = i
+        if "max" in hl:
+            idx_max = i
+
+    datos_info = []
+    excedidos = 0
+    for idx, fila in enumerate(datos):
+        excedido = False
+        if idx_act != -1:
+            act = es_numero(fila[idx_act]) if idx_act < len(fila) else None
+            maxv = es_numero(fila[idx_max]) if idx_max != -1 and idx_max < len(fila) else 60000
+            if act is not None and maxv is not None and act > maxv:
+                excedido = True
+                excedidos += 1
+        datos_info.append({"idx": idx, "fila": fila, "hecho": estado.get(str(idx), False), "excedido": excedido})
+
+    return render_template_string(HTML, encabezados=encabezados, datos_info=datos_info, estado=estado, total=total, hechos=hechos, porc=porc, excedidos=excedidos)
 
 @app.route("/upload", methods=["POST"])
 def upload():
