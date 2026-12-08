@@ -1,359 +1,318 @@
-# app.py - Control Fixtures ICT Keysight V5 - Admin para Kits
-import sqlite3, csv, io, os, json, secrets
-from datetime import datetime
-from functools import wraps
-from flask import Flask, request, jsonify, render_template_string, send_file, session
+# app.py - Control Fixtures ICT Keysight V6 - Admin Bulk Delete + Import Tolerante
+import os, json, re, io
+from flask import Flask, render_template_string, request, redirect, url_for, session, send_file, flash
+import pandas as pd
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "fixtures-secret-123")
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin123")
+app.secret_key = "keysight-ict-2026-v6"
+ADMIN_PASSWORD = "admin123"  # <-- Cambia tu contraseña aquí si quieres
+DATA_FILE = "fixtures.json"
 
-DB = "ControlFixtures.db"
-VIDA_DEFAULT = 60000
+# --- Persistencia ---
+def load_fixtures():
+    if os.path.exists(DATA_FILE):
+        try:
+            with open(DATA_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except:
+            return []
+    return []
 
-def get_db():
-    con = sqlite3.connect(DB)
-    con.row_factory = sqlite3.Row
-    return con
+def save_fixtures(data):
+    with open(DATA_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
 
-def init_db():
-    con = get_db(); cur = con.cursor()
-    cur.execute("""CREATE TABLE IF NOT EXISTS fixtures (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        autofile TEXT NOT NULL,
-        fix_id TEXT UNIQUE NOT NULL,
-        producto TEXT NOT NULL,
-        activaciones INTEGER DEFAULT 0,
-        max_activaciones INTEGER DEFAULT 60000,
-        set_probes TEXT DEFAULT '[]',
-        fecha_alta TEXT)""")
-    cur.execute("""CREATE TABLE IF NOT EXISTS historial (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, fix_id TEXT NOT NULL,
-        cantidad INTEGER NOT NULL, fecha TEXT NOT NULL, nota TEXT)""")
-    con.commit(); con.close()
-init_db()
+fixtures = load_fixtures()
 
-def status(act, max_act):
-    restante = 100 - (act/max_act*100 if max_act else 0)
-    if restante > 50: return "VERDE", restante
-    if restante > 20: return "NARANJA", restante
-    return "ROJO", restante
+# --- Normalizar encabezados ---
+def norm(s):
+    if s is None: return ""
+    s = str(s).strip().lower()
+    s = s.replace("_", " ").replace("-", " ")
+    s = re.sub(r"\s+", " ", s)
+    return s
 
-def contar_pines(set_probes_json):
+HEADER_MAP = {
+    "autofile": "Autofile",
+    "auto file": "Autofile",
+    "fix id": "Fix ID",
+    "fixid": "Fix ID",
+    "fix": "Fix ID",
+    "producto": "Producto",
+    "product": "Producto",
+    "activaciones": "Activaciones",
+    "activacion": "Activaciones",
+    "activación": "Activaciones",
+    "activaciones actuales": "Activaciones",
+    "max activaciones": "Max_Activaciones",
+    "max": "Max_Activaciones",
+    "maximo": "Max_Activaciones",
+    "máximo": "Max_Activaciones",
+    "limite": "Max_Activaciones",
+    "set probes": "Set_Probes",
+    "set probes ejemplo": "Set_Probes",
+    "set probes ejemplo": "Set_Probes",
+    "setprobes": "Set_Probes",
+    "probes": "Set_Probes",
+    "set": "Set_Probes",
+    "linea": "Linea",
+    "línea": "Linea",
+    "line": "Linea",
+}
+
+def to_int(v, default=0):
     try:
-        probes = json.loads(set_probes_json or "[]")
-        total = sum(int(p.get("cantidad",0)) for p in probes)
-        return total, probes
+        if pd.isna(v): return default
+        if isinstance(v, str):
+            v = v.strip().replace(",", "").replace(" ", "")
+            if v == "" or v.lower() == "nan": return default
+        return int(float(v))
     except:
-        return 0, []
+        return default
 
-def admin_required(f):
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        if not session.get("is_admin"):
-            return jsonify({"error": "Solo el administrador puede hacer esto. Inicia sesion como Admin."}), 403
-        return f(*args, **kwargs)
-    return decorated
+def get_status(act, maxv):
+    if maxv <= 0: return "gray"
+    pct = act / maxv if maxv else 0
+    if pct < 0.7: return "green"
+    if pct < 0.9: return "orange"
+    return "red"
 
 HTML = """
-<!DOCTYPE html>
-<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Control Fixtures ICT Keysight - V5</title>
-<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-<style>body{background:#f2f4f7} .verde{background:#d4edda} .naranja{background:#ffe8b3} .rojo{background:#f8d7da} .progress{height:10px} .alerta{animation: blink 1s infinite} @keyframes blink{50%{opacity:.5}}</style></head>
-<body>
-<div class="container-fluid p-3">
-<h3 class="fw-bold">🔧 Control Fixtures ICT Keysight <span class="badge bg-primary">V5</span> <span class="badge bg-success">En línea</span></h3>
-<div class="row g-2 my-2" id="kpis"></div>
-<div id="alertaBox"></div>
+<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Control Fixtures ICT - Keysight V6</title>
+<style>
+body{font-family:Arial,sans-serif;background:#f2f2f2;margin:0;padding:15px}
+.header{background:#003366;color:white;padding:15px;border-radius:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap}
+.header h1{margin:0;font-size:22px}
+.cards{display:flex;gap:10px;margin:15px 0;flex-wrap:wrap}
+.card{flex:1;min-width:130px;background:white;padding:12px;border-radius:10px;text-align:center;box-shadow:0 1px 4px #0002}
+.card b{font-size:26px;display:block}
+.btn{padding:8px 12px;border:none;border-radius:6px;cursor:pointer;text-decoration:none;font-size:14px;display:inline-block}
+.btn-blue{background:#007bff;color:white}.btn-green{background:#28a745;color:white}.btn-red{background:#dc3545;color:white}.btn-gray{background:#6c757d;color:white}.btn-orange{background:#fd7e14;color:white}
+table{width:100%;border-collapse:collapse;background:white;border-radius:10px;overflow:hidden}
+th,td{padding:8px;border-bottom:1px solid #ddd;text-align:left;font-size:13px}
+th{background:#003366;color:white}
+.badge{padding:3px 8px;border-radius:12px;color:white;font-size:12px}
+.green{background:#28a745}.orange{background:#fd7e14}.red{background:#dc3545}.gray{background:#999}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;align-items:center}
+input,select{padding:7px;border:1px solid #ccc;border-radius:6px}
+.msg{background:#d4edda;padding:10px;border-radius:6px;margin:10px 0}
+.err{background:#f8d7da;padding:10px;border-radius:6px;margin:10px 0}
+</style></head><body>
+<div class="header"><h1>🔧 Control Fixtures ICT - Keysight V6</h1>
+<div>{% if is_admin %}<b>🔐 ADMIN</b> <a class="btn btn-gray" href="/logout">Salir</a>{% else %}<a class="btn btn-orange" href="/login">🔐 Admin</a>{% endif %}</div></div>
 
-<div class="card p-3 mb-3"><div class="row g-2">
-<div class="col-md-3"><input id="buscar" class="form-control" placeholder="🔍 Buscar Autofile, Fix ID, Producto..." oninput="cargar()"></div>
-<div class="col-md-9 d-flex gap-2 flex-wrap align-items-center">
-<button class="btn btn-success admin-only" data-bs-toggle="modal" data-bs-target="#modalAlta">➕ Alta Fixture</button>
-<button class="btn btn-outline-primary admin-only" onclick="document.getElementById('fileImport').click()">📥 Importar Excel/CSV</button>
-<input type="file" id="fileImport" hidden accept=".xlsx,.csv" onchange="importar(this)">
-<a href="/export" class="btn btn-outline-secondary">📤 Exportar</a>
-<a href="/plantilla" class="btn btn-outline-info">📄 Plantilla</a>
-<button class="btn btn-outline-dark" onclick="cargar()">🔄 Actualizar</button>
-<button id="btnAdmin" class="btn btn-dark" onclick="loginAdmin()">🔐 Admin</button>
-<span id="adminStatus" class="badge bg-secondary">Modo: Operador</span>
-</div></div>
-<p class="text-muted small mt-2 mb-0">Operador puede: ver, descargar probes y sumar activaciones. Solo Admin puede: dar de alta, editar kit, importar y eliminar.</p>
+{% with msgs=get_flashed_messages() %}{% if msgs %}{% for m in msgs %}<div class="msg">{{m}}</div>{% endfor %}{% endif %}{% endwith %}
+
+<div class="cards">
+<div class="card">Total<b>{{total}}</b></div>
+<div class="card" style="color:#28a745">🟢 Verdes<b>{{green}}</b></div>
+<div class="card" style="color:#fd7e14">🟠 Naranjas<b>{{orange}}</b></div>
+<div class="card" style="color:#dc3545">🔴 Rojos<b>{{red}}</b></div>
 </div>
 
-<div class="card p-3"><div class="table-responsive"><table class="table table-hover align-middle">
-<thead class="table-dark"><tr><th>Autofile</th><th>Fix ID</th><th>Producto</th><th>Activaciones</th><th>Vida Restante</th><th>Estado</th><th>Set de Test Probes</th><th>Progreso</th><th>Acciones</th></tr></thead>
-<tbody id="tabla"></tbody></table></div></div>
-
-<div class="card p-3 mt-3"><h5>📋 Historial</h5><div id="historial" style="max-height:250px;overflow:auto"></div></div>
+<div class="toolbar">
+<form method="GET" action="/"><input name="q" placeholder="Buscar Fix ID / Producto / Autofile" value="{{q or ''}}"><button class="btn btn-blue">Buscar</button></form>
+<a class="btn btn-green" href="/plantilla">📄 Plantilla</a>
+<a class="btn btn-blue" href="/exportar">📤 Exportar</a>
+{% if is_admin %}
+<form method="POST" action="/importar" enctype="multipart/form-data" style="display:inline"><input type="file" name="file" accept=".xlsx,.xls,.csv" required><button class="btn btn-blue">📥 Importar Excel/CSV</button></form>
+{% endif %}
 </div>
 
-<!-- Modal Alta - SOLO ADMIN -->
-<div class="modal fade" id="modalAlta"><div class="modal-dialog modal-lg"><div class="modal-content"><div class="modal-header"><h5>Alta de Fixture - Solo Admin</h5><button class="btn-close" data-bs-dismiss="modal"></button></div>
-<div class="modal-body d-grid gap-2">
-<input id="f_autofile" class="form-control" placeholder="Autofile * ej. AUTO_1234">
-<input id="f_fix" class="form-control" placeholder="Fix ID * ej. FIX-001">
-<input id="f_prod" class="form-control" placeholder="Producto * ej. Board XYZ">
-<input id="f_act" type="number" class="form-control" placeholder="Activaciones actuales" value="0">
-<input id="f_max" type="number" class="form-control" placeholder="Max Activaciones" value="60000">
-<label class="fw-bold mt-2">Set de Test Probes - Uno por linea: Tipo, Cantidad Ej: P50-B1, 120</label>
-<textarea id="f_probes" class="form-control" rows="4" placeholder="P50-B1, 120&#10;P75-D2, 80&#10;GKS-100, 45"></textarea>
-<button class="btn btn-success" onclick="alta()">Guardar</button></div></div></div></div>
+{% if is_admin %}
+<form method="POST" action="/eliminar_seleccionados" onsubmit="return confirm('¿Eliminar los fixtures seleccionados? Solo Admin puede hacerlo.')">
+<div class="toolbar" style="background:#fff3cd;padding:10px;border-radius:8px">
+<b>Admin - Borrado Masivo:</b>
+<button type="button" class="btn btn-gray" onclick="document.querySelectorAll('.chk').forEach(c=>c.checked=true)">Seleccionar todos</button>
+<button type="button" class="btn btn-gray" onclick="document.querySelectorAll('.chk').forEach(c=>c.checked=false)">Quitar selección</button>
+<button class="btn btn-red" type="submit">🗑️ Eliminar seleccionados</button>
+</div>
+{% endif %}
 
-<!-- Modal Editar / Sumar -->
-<div class="modal fade" id="modalEdit"><div class="modal-dialog modal-lg"><div class="modal-content"><div class="modal-header"><h5>Editar / Sumar Activaciones</h5><button class="btn-close" data-bs-dismiss="modal"></button></div>
-<div class="modal-body d-grid gap-2">
-<input type="hidden" id="e_old_fix"><input id="e_autofile" class="form-control" placeholder="Autofile"><input id="e_fix" class="form-control" placeholder="Fix ID">
-<input id="e_prod" class="form-control" placeholder="Producto"><input id="e_act" type="number" class="form-control" placeholder="Activaciones"><input id="e_max" type="number" class="form-control" placeholder="Max">
-<div class="card p-2 bg-light"><b>Para todos (Operador y Admin): Sumar Activaciones</b>
-<input id="e_sumar" type="number" class="form-control mt-1" placeholder="➕ Sumar activaciones (ej. 150)"><input id="e_nota" class="form-control mt-1" placeholder="Nota (ej. Turno 1)">
-<button class="btn btn-warning mt-2" onclick="sumar()">🔄 Sumar Activaciones</button></div>
-<div class="card p-2 border-danger admin-section"><b class="text-danger">Solo Admin: Editar Kit / Datos del Fixture</b>
-<label class="fw-bold mt-1">Set de Test Probes (Tipo, Cantidad por linea)</label>
-<textarea id="e_probes" class="form-control" rows="4"></textarea>
-<div class="d-flex gap-2 mt-2"><button class="btn btn-primary flex-fill" onclick="guardarEdicion()">💾 Guardar Edición del Kit</button>
-<button class="btn btn-danger" onclick="eliminar()">🗑️ Eliminar Fixture</button></div></div>
-</div></div></div></div>
+<table><tr>
+{% if is_admin %}<th><input type="checkbox" onclick="document.querySelectorAll('.chk').forEach(c=>c.checked=this.checked)"></th>{% endif %}
+<th>Autofile</th><th>Fix ID</th><th>Producto</th><th>Línea</th><th>Activaciones</th><th>Max</th><th>Set_Probes</th><th>Estado</th>{% if is_admin %}<th>Acción</th>{% endif %}
+</tr>
+{% for f in fixtures %}
+<tr>
+{% if is_admin %}<td><input type="checkbox" class="chk" name="ids" value="{{f['Fix ID']}}"></td>{% endif %}
+<td>{{f.Autofile}}</td><td><b>{{f['Fix ID']}}</b></td><td>{{f.Producto}}</td><td>{{f.Linea}}</td>
+<td>{{f.Activaciones}}</td><td>{{f.Max_Activaciones}}</td><td>{{f.Set_Probes}}</td>
+<td><span class="badge {{f.status}}">{% if f.status=='green' %}🟢 Verde{% elif f.status=='orange' %}🟠 Naranja{% elif f.status=='red' %}🔴 Rojo{% else %}⚪ Sin Max{% endif %}</span></td>
+{% if is_admin %}<td>
+<form method="POST" action="/eliminar_uno" style="display:inline" onsubmit="return confirm('¿Eliminar {{f['Fix ID']}}?')"><input type="hidden" name="id" value="{{f['Fix ID']}}"><button class="btn btn-red">🗑️</button></form>
+</td>{% endif %}
+</tr>
+{% endfor %}
+</table>
+{% if is_admin %}</form>{% endif %}
 
-<!-- Modal Ver Probes - PARA TODOS -->
-<div class="modal fade" id="modalProbes"><div class="modal-dialog modal-lg"><div class="modal-content"><div class="modal-header"><h5 id="probesTitle">Set de Test Probes</h5><button class="btn-close" data-bs-dismiss="modal"></button></div>
-<div class="modal-body"><div id="probesBody"></div><div class="d-flex gap-2 mt-3"><button class="btn btn-outline-primary" onclick="descargarProbes()">📥 Descargar Archivo Probes CSV</button><button class="btn btn-secondary" onclick="copiarProbes()">📋 Copiar</button></div></div></div></div>
+{% if is_admin %}
+<div class="toolbar" style="margin-top:15px;background:white;padding:12px;border-radius:8px">
+<b>Eliminar por Línea:</b>
+<form method="POST" action="/eliminar_linea" onsubmit="return confirm('¿Eliminar TODOS los fixtures de esa línea?')" style="display:inline">
+<select name="linea" required><option value="">-- Selecciona Línea --</option>{% for l in lineas %}<option value="{{l}}">{{l}}</option>{% endfor %}</select>
+<button class="btn btn-red">🗑️ Eliminar toda la línea</button>
+</form>
+<form method="POST" action="/limpiar_todo" onsubmit="return confirm('¿Borrar TODO?')" style="display:inline"><button class="btn btn-red">⚠️ Borrar Todo</button></form>
+</div>
+{% else %}
+<p style="color:#666;font-size:13px">* Solo el Admin puede seleccionar y borrar varios fixtures. Pide acceso a Admin para ver los checkboxes.</p>
+{% endif %}
+<p style="font-size:12px;color:#777">V6 - Importa con encabezados flexibles. Conserva valores en fixtures.json. Solo Admin borra.</p>
+</body></html>
+"""
 
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-<script>
-let fixtures=[], currentProbesFix=null, isAdmin=false;
-function parseProbesText(text){
-  return text.split('\\n').map(l=>l.trim()).filter(l=>l).map(l=>{
-    let parts=l.split(','); return {tipo: parts[0]?.trim()||'', cantidad: parseInt(parts[1]?.trim()||0)};
-  }).filter(p=>p.tipo);
-}
-function probesToText(probes){ return (probes||[]).map(p=>p.tipo+', '+p.cantidad).join('\\n'); }
-async function checkAdmin(){
-  let r = await fetch('/api/me'); let d = await r.json(); isAdmin = d.is_admin;
-  document.getElementById('adminStatus').innerText = isAdmin ? 'Modo: ADMINISTRADOR ✅' : 'Modo: Operador';
-  document.getElementById('adminStatus').className = isAdmin ? 'badge bg-success' : 'badge bg-secondary';
-  document.getElementById('btnAdmin').innerText = isAdmin ? '🔓 Salir Admin' : '🔐 Admin';
-  document.querySelectorAll('.admin-only').forEach(b => b.style.display = isAdmin ? '' : 'none');
-  document.querySelectorAll('.admin-section').forEach(b => b.style.display = isAdmin ? '' : 'none');
-}
-async function loginAdmin(){
-  if(isAdmin){ await fetch('/api/logout',{method:'POST'}); checkAdmin(); return; }
-  let pass = prompt('Contraseña de Administrador:');
-  if(!pass) return;
-  let r = await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pass})});
-  let d = await r.json();
-  if(d.ok){ alert('Bienvenido Administrador'); checkAdmin(); } else alert('Contraseña incorrecta');
-}
-async function cargar(){
-  let q=document.getElementById('buscar').value;
-  let r=await fetch('/api/fixtures?q='+encodeURIComponent(q)); let d=await r.json(); fixtures=d.fixtures;
-  document.getElementById('kpis').innerHTML=`
-    <div class="col-6 col-md-3"><div class="card p-3 text-center"><h6>Total</h6><h3>${d.kpis.total} / 30</h3></div></div>
-    <div class="col-6 col-md-3"><div class="card p-3 text-center bg-success text-white"><h6>🟢 Verdes</h6><h3>${d.kpis.verde}</h3></div></div>
-    <div class="col-6 col-md-3"><div class="card p-3 text-center bg-warning"><h6>🟠 Naranjas</h6><h3>${d.kpis.naranja}</h3></div></div>
-    <div class="col-6 col-md-3"><div class="card p-3 text-center bg-danger text-white"><h6>🔴 Rojos</h6><h3>${d.kpis.rojo}</h3></div></div>`;
-  document.getElementById('alertaBox').innerHTML = d.kpis.rojo>0 ? `<div class="alert alert-danger alerta fw-bold">⚠️ ALERTA: ${d.kpis.rojo} fixture(s) en ROJO: ${d.rojos.join(', ')}</div>` : `<div class="alert alert-success">✅ Sin alertas</div>`;
-  document.getElementById('tabla').innerHTML = fixtures.map(f=>`
-    <tr class="${f.estado.toLowerCase()}"><td><b>${f.autofile}</b></td><td><b>${f.fix_id}</b></td><td>${f.producto}</td>
-    <td>${f.activaciones} / ${f.max_activaciones}</td><td>${f.restante.toFixed(1)}%</td>
-    <td><span class="badge ${f.estado=='VERDE'?'bg-success':f.estado=='NARANJA'?'bg-warning text-dark':'bg-danger'}">${f.estado}</span></td>
-    <td><button class="btn btn-sm btn-info" onclick='verProbes("${f.fix_id}")'>📌 Ver Set (${f.total_pines} pines)</button></td>
-    <td><div class="progress"><div class="progress-bar ${f.estado=='VERDE'?'bg-success':f.estado=='NARANJA'?'bg-warning':'bg-danger'}" style="width:${f.restante}%"></div></div><small>${f.restante.toFixed(0)}% restante</small></td>
-    <td><button class="btn btn-sm btn-primary" onclick='editar(${JSON.stringify(f)})'>✏️</button></td></tr>`).join('');
-  let h=await (await fetch('/api/historial')).json();
-  document.getElementById('historial').innerHTML = h.map(x=>`<div class="border-bottom py-1"><small>${x.fecha} | <b>${x.fix_id}</b> | +${x.cantidad} | ${x.nota}</small></div>`).join('') || '<small>Sin historial</small>';
-}
-async function alta(){
-  if(!isAdmin) return alert('Solo el Administrador puede dar de alta. Dale clic a 🔐 Admin');
-  let body={autofile:f_autofile.value, fix_id:f_fix.value, producto:f_prod.value, activaciones:parseInt(f_act.value||0), max_activaciones:parseInt(f_max.value||60000), set_probes: parseProbesText(f_probes.value)};
-  let r=await fetch('/api/fixtures',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  let d=await r.json(); if(d.error) alert(d.error); else location.reload();
-}
-function editar(f){
-  e_old_fix.value=f.fix_id; e_autofile.value=f.autofile; e_fix.value=f.fix_id; e_prod.value=f.producto; e_act.value=f.activaciones; e_max.value=f.max_activaciones; e_probes.value=probesToText(f.set_probes); e_sumar.value=''; e_nota.value='';
-  new bootstrap.Modal(document.getElementById('modalEdit')).show();
-}
-async function guardarEdicion(){
-  if(!isAdmin) return alert('Solo Admin puede editar el Kit');
-  let body={autofile:e_autofile.value, fix_id:e_fix.value, producto:e_prod.value, activaciones:parseInt(e_act.value), max_activaciones:parseInt(e_max.value), set_probes: parseProbesText(e_probes.value)};
-  let r=await fetch('/api/fixtures/'+encodeURIComponent(e_old_fix.value),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  let d=await r.json(); if(d.error) alert(d.error); else location.reload();
-}
-async function sumar(){
-  let cant=parseInt(e_sumar.value||0); if(!cant) return alert('Pon cuantas activaciones sumas');
-  let r=await fetch('/api/activar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fix_id:e_old_fix.value,cantidad:cant,nota:e_nota.value||'Actualizacion web'})});
-  let d=await r.json(); if(d.alerta_rojo) alert('⚠️ ALERTA: Este fixture ya quedo en ROJO.');
-  location.reload();
-}
-async function eliminar(){ if(!isAdmin) return alert('Solo Admin puede eliminar'); if(!confirm('¿Eliminar '+e_old_fix.value+'?')) return; await fetch('/api/fixtures/'+encodeURIComponent(e_old_fix.value),{method:'DELETE'}); location.reload(); }
-function verProbes(fix_id){
-  let f=fixtures.find(x=>x.fix_id==fix_id); if(!f) return; currentProbesFix=f;
-  document.getElementById('probesTitle').innerText=`Set de Test Probes - ${f.fix_id} | ${f.producto} | Autofile: ${f.autofile}`;
-  let rows=(f.set_probes||[]).map(p=>`<tr><td>${p.tipo}</td><td><b>${p.cantidad}</b></td></tr>`).join('') || '<tr><td colspan=2>Sin probes capturados. El Admin debe cargarlos.</td></tr>';
-  document.getElementById('probesBody').innerHTML=`<div class="alert alert-info"><b>Total de pines: ${f.total_pines}</b> | Total tipos: ${(f.set_probes||[]).length}</div><table class="table table-striped"><thead><tr><th>Tipo de Probe</th><th>Cantidad de Pines</th></tr></thead><tbody>${rows}</tbody></table>`;
-  new bootstrap.Modal(document.getElementById('modalProbes')).show();
-}
-function descargarProbes(){ if(currentProbesFix) window.location.href='/probes/'+encodeURIComponent(currentProbesFix.fix_id)+'/csv'; }
-function copiarProbes(){ let t=probesToText(currentProbesFix?.set_probes||[]); navigator.clipboard.writeText(t); alert('Copiado'); }
-async function importar(input){
-  if(!isAdmin) return alert('Solo Admin puede importar');
-  let fd=new FormData(); fd.append('file', input.files[0]);
-  let r=await fetch('/import',{method:'POST',body:fd}); let d=await r.json(); alert(d.mensaje || d.error); cargar();
-}
-cargar(); checkAdmin(); setInterval(cargar, 60000);
-</script></body></html>
+LOGIN_HTML = """
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Admin</title><style>body{font-family:Arial;display:flex;justify-content:center;padding:40px;background:#f2f2f2}.box{background:white;padding:25px;border-radius:10px;width:300px}input{width:100%;padding:10px;margin:8px 0}button{width:100%;padding:10px;background:#003366;color:white;border:none;border-radius:6px}</style></head>
+<body><div class="box"><h2>🔐 Acceso Admin</h2><form method="POST"><input type="password" name="password" placeholder="Contraseña" required><button>Entrar</button></form><p><a href="/">← Volver</a></p></div></body></html>
 """
 
 @app.route("/")
-def index(): return render_template_string(HTML)
-
-@app.route("/api/me")
-def me():
-    return jsonify({"is_admin": bool(session.get("is_admin"))})
-
-@app.route("/api/login", methods=["POST"])
-def login():
-    d = request.json
-    if d.get("password") == ADMIN_PASSWORD:
-        session["is_admin"] = True
-        return jsonify({"ok": True})
-    return jsonify({"error": "Contraseña incorrecta"}), 401
-
-@app.route("/api/logout", methods=["POST"])
-def logout():
-    session.pop("is_admin", None)
-    return jsonify({"ok": True})
-
-@app.route("/api/fixtures")
-def api_fixtures():
-    q = request.args.get("q","")
-    con = get_db(); cur = con.cursor()
+def index():
+    q = request.args.get("q","").strip().lower()
+    data = fixtures
     if q:
-        like = f"%{q}%"
-        cur.execute("SELECT * FROM fixtures WHERE autofile LIKE ? OR fix_id LIKE ? OR producto LIKE ? ORDER BY fix_id", (like,like,like))
-    else:
-        cur.execute("SELECT * FROM fixtures ORDER BY fix_id")
-    rows = cur.fetchall(); con.close()
-    out=[]; verde=naranja=rojo=0; rojos=[]
-    for r in rows:
-        est, rest = status(r["activaciones"], r["max_activaciones"])
-        total_pines, probes = contar_pines(r["set_probes"])
-        if est=="VERDE": verde+=1
-        elif est=="NARANJA": naranja+=1
-        else: rojo+=1; rojos.append(r["fix_id"])
-        out.append({"autofile":r["autofile"],"fix_id":r["fix_id"],"producto":r["producto"],"activaciones":r["activaciones"],"max_activaciones":r["max_activaciones"],"estado":est,"restante":rest,"set_probes":probes,"total_pines":total_pines})
-    return jsonify({"fixtures":out,"kpis":{"total":len(out),"verde":verde,"naranja":naranja,"rojo":rojo},"rojos":rojos})
+        data = [f for f in fixtures if q in str(f.get("Fix ID","")).lower() or q in str(f.get("Producto","")).lower() or q in str(f.get("Autofile","")).lower()]
+    for f in data:
+        f["status"] = get_status(f.get("Activaciones",0), f.get("Max_Activaciones",0))
+    green = sum(1 for f in fixtures if get_status(f.get("Activaciones",0), f.get("Max_Activaciones",0))=="green")
+    orange = sum(1 for f in fixtures if get_status(f.get("Activaciones",0), f.get("Max_Activaciones",0))=="orange")
+    red = sum(1 for f in fixtures if get_status(f.get("Activaciones",0), f.get("Max_Activaciones",0))=="red")
+    lineas = sorted(set(str(f.get("Linea","")) for f in fixtures if f.get("Linea")))
+    return render_template_string(HTML, fixtures=data, total=len(fixtures), green=green, orange=orange, red=red, q=q, is_admin=session.get("admin", False), lineas=lineas)
 
-@app.route("/api/fixtures", methods=["POST"])
-@admin_required
-def api_add():
-    d=request.json
-    if not d.get("autofile") or not d.get("fix_id") or not d.get("producto"): return jsonify({"error":"Autofile, Fix ID y Producto obligatorios"}),400
-    con=get_db(); cur=con.cursor()
-    try:
-        cur.execute("INSERT INTO fixtures (autofile,fix_id,producto,activaciones,max_activaciones,set_probes,fecha_alta) VALUES (?,?,?,?,?,?,?)",
-                    (d["autofile"],d["fix_id"],d["producto"],d.get("activaciones",0),d.get("max_activaciones",VIDA_DEFAULT),json.dumps(d.get("set_probes",[])),datetime.now().strftime("%Y-%m-%d %H:%M")))
-        con.commit()
-    except sqlite3.IntegrityError: return jsonify({"error":"Fix ID ya existe"}),400
-    finally: con.close()
-    return jsonify({"ok":True})
+@app.route("/login", methods=["GET","POST"])
+def login():
+    if request.method=="POST":
+        if request.form.get("password")==ADMIN_PASSWORD:
+            session["admin"]=True
+            return redirect("/")
+        flash("Contraseña incorrecta")
+    return render_template_string(LOGIN_HTML)
 
-@app.route("/api/fixtures/<fix_id>", methods=["PUT","DELETE"])
-@admin_required
-def api_edit(fix_id):
-    con=get_db(); cur=con.cursor()
-    if request.method=="PUT":
-        d=request.json
-        cur.execute("UPDATE fixtures SET autofile=?,fix_id=?,producto=?,activaciones=?,max_activaciones=?,set_probes=? WHERE fix_id=?",
-                    (d["autofile"],d["fix_id"],d["producto"],d["activaciones"],d["max_activaciones"],json.dumps(d.get("set_probes",[])),fix_id))
-    else:
-        cur.execute("DELETE FROM fixtures WHERE fix_id=?", (fix_id,))
-    con.commit(); con.close(); return jsonify({"ok":True})
-
-@app.route("/api/activar", methods=["POST"])
-def api_activar():
-    d=request.json; fix_id=d["fix_id"]; cant=int(d["cantidad"])
-    con=get_db(); cur=con.cursor()
-    cur.execute("UPDATE fixtures SET activaciones=activaciones+? WHERE fix_id=?", (cant,fix_id))
-    cur.execute("INSERT INTO historial (fix_id,cantidad,fecha,nota) VALUES (?,?,?,?)", (fix_id,cant,datetime.now().strftime("%Y-%m-%d %H:%M"),d.get("nota","Web")))
-    cur.execute("SELECT activaciones,max_activaciones FROM fixtures WHERE fix_id=?", (fix_id,))
-    row=cur.fetchone(); con.commit(); con.close()
-    est,_=status(row["activaciones"],row["max_activaciones"]) if row else ("",0)
-    return jsonify({"ok":True,"alerta_rojo": est=="ROJO"})
-
-@app.route("/api/historial")
-def api_hist():
-    con=get_db(); cur=con.cursor()
-    cur.execute("SELECT fix_id,cantidad,fecha,nota FROM historial ORDER BY id DESC LIMIT 100")
-    rows=[dict(r) for r in cur.fetchall()]; con.close(); return jsonify(rows)
-
-@app.route("/probes/<fix_id>/csv")
-def probes_csv(fix_id):
-    con=get_db(); cur=con.cursor(); cur.execute("SELECT * FROM fixtures WHERE fix_id=?", (fix_id,)); r=cur.fetchone(); con.close()
-    if not r: return "No encontrado",404
-    total, probes = contar_pines(r["set_probes"])
-    bio=io.StringIO(); w=csv.writer(bio)
-    w.writerow(["Fix ID","Producto","Autofile",fix_id]); w.writerow(["Producto",r["producto"],"Autofile",r["autofile"]]); w.writerow(["Total Pines",total,"",""]); w.writerow([])
-    w.writerow(["Tipo de Probe","Cantidad de Pines"])
-    for p in probes: w.writerow([p["tipo"],p["cantidad"]])
-    bio.seek(0); return send_file(io.BytesIO(bio.getvalue().encode()), download_name=f"Set_Probes_{fix_id}.csv", as_attachment=True)
+@app.route("/logout")
+def logout():
+    session.pop("admin", None)
+    return redirect("/")
 
 @app.route("/plantilla")
 def plantilla():
-    try:
-        import openpyxl
-        wb=openpyxl.Workbook(); ws=wb.active; ws.title="Fixtures"
-        ws.append(["Autofile","Fix ID","Producto","Activaciones","Max_Activaciones","Set_Probes_Ejemplo"])
-        for i in range(1,31): ws.append([f"AUTO-{1000+i}",f"FIX-{i:03d}",f"Producto {i}",0,VIDA_DEFAULT,"P50-B1, 120 | P75-D2, 80"])
-        bio=io.BytesIO(); wb.save(bio); bio.seek(0)
-        return send_file(bio, download_name="Plantilla_Fixtures_V5.xlsx", as_attachment=True)
-    except:
-        bio=io.StringIO(); w=csv.writer(bio); w.writerow(["Autofile","Fix ID","Producto","Activaciones","Max_Activaciones"])
-        for i in range(1,31): w.writerow([f"AUTO-{1000+i}",f"FIX-{i:03d}",f"Producto {i}",0,VIDA_DEFAULT])
-        bio.seek(0); return send_file(io.BytesIO(bio.getvalue().encode()), download_name="Plantilla_Fixtures_V5.csv", as_attachment=True)
+    df = pd.DataFrame([{"Autofile":"AUTO-001","Fix ID":"FIX-001","Producto":"Producto Ejemplo","Linea":"Linea 1","Activaciones":120,"Max_Activaciones":500,"Set_Probes":45}])
+    bio = io.BytesIO()
+    df.to_excel(bio, index=False)
+    bio.seek(0)
+    return send_file(bio, as_attachment=True, download_name="Plantilla_Fixtures_V6.xlsx", mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
-@app.route("/export")
-def export():
-    con=get_db(); cur=con.cursor(); cur.execute("SELECT * FROM fixtures ORDER BY fix_id"); rows=cur.fetchall(); con.close()
-    try:
-        import openpyxl
-        wb=openpyxl.Workbook(); ws=wb.active; ws.append(["Autofile","Fix ID","Producto","Activaciones","Max_Activaciones","Vida Restante %","Estado","Total Pines","Set Probes"])
-        for r in rows:
-            est,rest=status(r["activaciones"],r["max_activaciones"]); total,probes=contar_pines(r["set_probes"])
-            txt=" | ".join([f"{p['tipo']}:{p['cantidad']}" for p in probes])
-            ws.append([r["autofile"],r["fix_id"],r["producto"],r["activaciones"],r["max_activaciones"],round(rest,1),est,total,txt])
-        bio=io.BytesIO(); wb.save(bio); bio.seek(0); return send_file(bio, download_name="ControlFixtures_V5.xlsx", as_attachment=True)
-    except Exception as e: return str(e),500
+@app.route("/exportar")
+def exportar():
+    df = pd.DataFrame(fixtures)
+    bio = io.BytesIO()
+    df.to_excel(bio, index=False)
+    bio.seek(0)
+    return send_file(bio, as_attachment=True, download_name="Fixtures_Exportados.xlsx", mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
-@app.route("/import", methods=["POST"])
-@admin_required
-def do_import():
-    f=request.files.get("file")
-    if not f: return jsonify({"mensaje":"No se subio archivo"})
-    count=0; con=get_db(); cur=con.cursor()
+@app.route("/importar", methods=["POST"])
+def importar():
+    if not session.get("admin"):
+        flash("Solo Admin puede importar")
+        return redirect("/")
+    file = request.files.get("file")
+    if not file:
+        flash("No seleccionaste archivo")
+        return redirect("/")
     try:
-        if f.filename.endswith(".xlsx"):
-            import openpyxl; wb=openpyxl.load_workbook(f); ws=wb.active
-            for row in list(ws.values)[1:]:
-                if not row[0] or not row[1]: continue
-                probes=[]
-                if len(row)>5 and row[5]:
-                    for part in str(row[5]).split("|"):
-                        if "," in part:
-                            t,c=part.split(",",1); probes.append({"tipo":t.strip(),"cantidad":int(c.strip())})
-                cur.execute("INSERT OR IGNORE INTO fixtures (autofile,fix_id,producto,activaciones,max_activaciones,set_probes,fecha_alta) VALUES (?,?,?,?,?,?,?)",
-                            (str(row[0]),str(row[1]),str(row[2] or ""),int(row[3] or 0),int(row[4] or VIDA_DEFAULT),json.dumps(probes),datetime.now().strftime("%Y-%m-%d %H:%M"))); count+=1
+        if file.filename.endswith(".csv"):
+            df = pd.read_csv(file)
         else:
-            text=f.read().decode(); reader=csv.DictReader(io.StringIO(text))
-            for row in reader:
-                cur.execute("INSERT OR IGNORE INTO fixtures (autofile,fix_id,producto,activaciones,max_activaciones,set_probes,fecha_alta) VALUES (?,?,?,?,?,?,?)",
-                            (row["Autofile"],row["Fix ID"],row["Producto"],int(row.get("Activaciones") or 0),int(row.get("Max_Activaciones") or VIDA_DEFAULT),"[]",datetime.now().strftime("%Y-%m-%d %H:%M"))); count+=1
-        con.commit()
-    except Exception as e: return jsonify({"mensaje":f"Error: {e}"})
-    finally: con.close()
-    return jsonify({"mensaje":f"Se importaron {count} fixtures"})
+            df = pd.read_excel(file)
+        # Normalizar encabezados
+        df.columns = [c for c in df.columns]
+        col_map = {}
+        for c in df.columns:
+            key = norm(c)
+            if key in HEADER_MAP:
+                col_map[c] = HEADER_MAP[key]
+        df = df.rename(columns=col_map)
+        # Si no tiene Fix ID, no sirve
+        if "Fix ID" not in df.columns:
+            flash(f"Error: No encontré columna Fix ID. Tus columnas son: {list(df.columns)} - Usa la Plantilla")
+            return redirect("/")
+        nuevos = []
+        for _, row in df.iterrows():
+            fix_id = str(row.get("Fix ID","")).strip()
+            if fix_id == "" or fix_id.lower() == "nan":
+                continue
+            nuevos.append({
+                "Autofile": str(row.get("Autofile","")).strip(),
+                "Fix ID": fix_id,
+                "Producto": str(row.get("Producto","")).strip(),
+                "Linea": str(row.get("Linea","")).strip(),
+                "Activaciones": to_int(row.get("Activaciones",0)),
+                "Max_Activaciones": to_int(row.get("Max_Activaciones",0)),
+                "Set_Probes": to_int(row.get("Set_Probes",0)),
+            })
+        # Reemplazar: si Fix ID ya existe, lo actualiza, si no, lo agrega. Así conserva valores.
+        existentes = {f["Fix ID"]: f for f in fixtures}
+        for n in nuevos:
+            existentes[n["Fix ID"]] = n
+        fixtures.clear()
+        fixtures.extend(existentes.values())
+        save_fixtures(fixtures)
+        flash(f"Se importaron / actualizaron {len(nuevos)} fixtures. Valores conservados.")
+    except Exception as e:
+        flash(f"Error al importar: {e}")
+    return redirect("/")
 
-if __name__=="__main__":
+@app.route("/eliminar_seleccionados", methods=["POST"])
+def eliminar_seleccionados():
+    if not session.get("admin"):
+        flash("Solo Admin puede borrar")
+        return redirect("/")
+    ids = request.form.getlist("ids")
+    if not ids:
+        flash("No seleccionaste ningún fixture")
+        return redirect("/")
+    global fixtures
+    antes = len(fixtures)
+    fixtures[:] = [f for f in fixtures if f["Fix ID"] not in ids]
+    save_fixtures(fixtures)
+    flash(f"Se eliminaron {antes - len(fixtures)} fixtures seleccionados.")
+    return redirect("/")
+
+@app.route("/eliminar_uno", methods=["POST"])
+def eliminar_uno():
+    if not session.get("admin"):
+        flash("Solo Admin puede borrar")
+        return redirect("/")
+    fid = request.form.get("id")
+    fixtures[:] = [f for f in fixtures if f["Fix ID"] != fid]
+    save_fixtures(fixtures)
+    flash(f"Se eliminó {fid}")
+    return redirect("/")
+
+@app.route("/eliminar_linea", methods=["POST"])
+def eliminar_linea():
+    if not session.get("admin"):
+        flash("Solo Admin puede borrar")
+        return redirect("/")
+    linea = request.form.get("linea")
+    fixtures[:] = [f for f in fixtures if str(f.get("Linea","")) != linea]
+    save_fixtures(fixtures)
+    flash(f"Se eliminó toda la línea {linea}")
+    return redirect("/")
+
+@app.route("/limpiar_todo", methods=["POST"])
+def limpiar_todo():
+    if not session.get("admin"):
+        flash("Solo Admin puede borrar")
+        return redirect("/")
+    fixtures.clear()
+    save_fixtures(fixtures)
+    flash("Se borraron todos los fixtures")
+    return redirect("/")
+
+if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
