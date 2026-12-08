@@ -1,12 +1,14 @@
-from flask import Flask, request, render_template_string, redirect, url_for
+from flask import Flask, request, render_template_string, redirect, url_for, session
 from openpyxl import load_workbook
 import os
 import json
 
 app = Flask(__name__)
+app.secret_key = "control-fixtures-v5-secreto"
 
 EXCEL_FILE = "fixtures.xlsx"
 STATE_FILE = "estado.json"
+ADMIN_PASS = "admin123"  # <-- Cambia aquí tu contraseña de admin si quieres
 
 def cargar_estado():
     if os.path.exists(STATE_FILE):
@@ -58,21 +60,28 @@ body { font-family: 'Segoe UI', Arial, sans-serif; background: #f1f5f9; margin: 
 .top h1 { margin: 0; font-size: 24px; }
 .top p { margin: 5px 0 0; color: #64748b; font-size: 13px; }
 .wrap { max-width: 1150px; margin: 16px auto; padding: 0 12px 30px; }
-.alerta { background: #fee2e2; border: 2px solid #dc2626; color: #991b1b; padding: 14px; border-radius: 12px; font-weight: 800; text-align: center; margin-bottom: 12px; font-size: 15px; }
+.alerta { background: #fee2e2; border: 2px solid #dc2626; color: #991b1b; padding: 14px; border-radius: 12px; margin-bottom: 12px; }
+.alerta h3 { margin: 0 0 8px; font-size: 16px; }
+.alerta ul { margin: 0; padding-left: 18px; text-align: left; }
+.alerta li { margin: 6px 0; font-size: 14px; }
 .ok-msg { background: #dcfce7; border: 1px solid #22c55e; color: #166534; padding: 12px; border-radius: 12px; font-weight: 700; text-align: center; margin-bottom: 12px; }
 .cards { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin-bottom: 12px; }
 .card { background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px; text-align: center; }
 .card b { font-size: 26px; display: block; }
-.card span { font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: .5px; }
+.card span { font-size: 11px; color: #64748b; text-transform: uppercase; }
 .progreso-box { background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px; margin-bottom: 12px; }
 .progreso-top { display: flex; justify-content: space-between; font-weight: 800; font-size: 14px; }
 .progreso-fondo { background: #e2e8f0; height: 18px; border-radius: 20px; overflow: hidden; margin-top: 10px; }
 .progreso { background: linear-gradient(90deg, #22c55e, #2563eb); height: 100%; transition: .3s; display: flex; align-items: center; justify-content: center; color: white; font-size: 11px; font-weight: 800; }
 .barra { background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .barra input[type="text"] { flex: 1; min-width: 180px; padding: 11px; border-radius: 10px; border: 1px solid #cbd5e1; outline: none; }
+.admin-box { background: #fef3c7; border: 2px solid #f59e0b; border-radius: 12px; padding: 12px; margin-bottom: 12px; }
+.admin-box h3 { margin: 0 0 8px; color: #92400e; font-size: 14px; }
 button { padding: 11px 14px; border: none; border-radius: 10px; cursor: pointer; font-weight: 700; font-size: 13px; }
 .btn-azul { background: #2563eb; color: white; }
 .btn-rojo { background: #dc2626; color: white; }
+.btn-amarillo { background: #f59e0b; color: white; }
+.btn-gris { background: #334155; color: white; }
 .tabla-wrap { background: white; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; margin-top: 12px; overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; }
 th { background: #0f172a; color: white; padding: 11px 8px; text-align: left; font-size: 12px; text-transform: uppercase; }
@@ -81,6 +90,7 @@ tr.hecho { background: #dcfce7 !important; }
 tr.excedido { background: #fee2e2 !important; }
 tr.excedido td { color: #991b1b; font-weight: 600; }
 input[type="checkbox"] { width: 22px; height: 22px; accent-color: #22c55e; cursor: pointer; }
+input[type="password"] { padding: 10px; border-radius: 10px; border: 1px solid #cbd5e1; }
 .badge { padding: 4px 8px; border-radius: 20px; font-size: 11px; font-weight: 800; white-space: nowrap; }
 .badge-ok { background: #22c55e; color: white; }
 .badge-no { background: #e2e8f0; color: #334155; }
@@ -90,12 +100,19 @@ input[type="checkbox"] { width: 22px; height: 22px; accent-color: #22c55e; curso
 <body>
 <div class="top">
 <h1>📋 CONTROL FIXTURES V5</h1>
-<p>Control de activaciones • Límite 60,000</p>
+<p>Control de activaciones • Límite 60,000 • {% if es_admin %}Modo Administrador 🔓{% else %}Modo Vista 👀{% endif %}</p>
 </div>
 <div class="wrap">
 
-{% if excedidos > 0 %}
-<div class="alerta">⚠️ ¡ALERTA! {{ excedidos }} fixture(s) EXCEDEN las 60,000 activaciones. ¡Revisa urgente!</div>
+{% if excedidos_info %}
+<div class="alerta">
+<h3>⚠️ ¡ALERTA! {{ excedidos_info|length }} fixture(s) EXCEDEN las 60,000 activaciones:</h3>
+<ul>
+{% for e in excedidos_info %}
+<li><b>{{ e.fix_id }}</b> — {{ e.autofile }} — Producto: <b>{{ e.producto }}</b> — Activaciones: <b>{{ e.act }} / {{ e.maxv }}</b> — Se pasó por <b>{{ e.diferencia }}</b></li>
+{% endfor %}
+</ul>
+</div>
 {% else %}
 <div class="ok-msg">✅ Ningún fixture excede las 60,000 activaciones</div>
 {% endif %}
@@ -113,14 +130,36 @@ input[type="checkbox"] { width: 22px; height: 22px; accent-color: #22c55e; curso
 
 <div class="barra">
 <input type="text" id="buscador" placeholder="🔍 Buscar por Fix ID, Producto, Autofile..." onkeyup="filtrar()">
+{% if es_admin %}
+<span style="color:#16a34a; font-weight:800; font-size:13px;">✅ Eres Admin</span>
+<a href="/salir_admin"><button type="button" class="btn-gris">Salir Admin</button></a>
+{% else %}
+<form action="/login_admin" method="post" style="display:flex; gap:6px;">
+<input type="password" name="password" placeholder="Contraseña admin" required>
+<button class="btn-amarillo" type="submit">🔐 Administrador</button>
+</form>
+{% endif %}
+</div>
+
+{% if es_admin %}
+<div class="admin-box">
+<h3>🔧 PANEL ADMINISTRADOR — Solo tú puedes ver esto</h3>
+<div style="display:flex; gap:8px; flex-wrap:wrap;">
 <form action="/upload" method="post" enctype="multipart/form-data" style="display:flex; gap:6px;">
-<input type="file" name="archivo" accept=".xlsx" required style="font-size:12px; max-width:180px;">
-<button class="btn-azul" type="submit">Subir Excel</button>
+<input type="file" name="archivo" accept=".xlsx" required style="font-size:12px;">
+<button class="btn-azul" type="submit">Subir Excel Nuevo</button>
 </form>
 <form action="/limpiar" method="post" onsubmit="return confirm('¿Borrar todos los checks?')">
-<button class="btn-rojo" type="submit">Limpiar</button>
+<button class="btn-rojo" type="submit">Borrar Checks</button>
+</form>
+<form action="/borrar_excel" method="post" onsubmit="return confirm('¿Borrar todo el Excel?')">
+<button class="btn-rojo" type="submit">🗑️ Borrar Excel</button>
 </form>
 </div>
+</div>
+{% endif %}
+
+{% if error_login %}<p style="color:red; font-weight:800; text-align:center;">❌ Contraseña incorrecta</p>{% endif %}
 
 {% if encabezados %}
 <div class="tabla-wrap">
@@ -130,14 +169,14 @@ input[type="checkbox"] { width: 22px; height: 22px; accent-color: #22c55e; curso
 <tr id="fila-{{ item.idx }}" class="{% if item.hecho %}hecho{% endif %} {% if item.excedido %}excedido{% endif %}">
 <td><input type="checkbox" {% if item.hecho %}checked{% endif %} onchange="cambiar({{ item.idx }}, this.checked)"></td>
 <td>{% if item.hecho %}<span class="badge badge-ok">HECHO</span>{% else %}<span class="badge badge-no">PENDIENTE</span>{% endif %}</td>
-<td>{% if item.excedido %}<span class="badge badge-alert">⚠️ EXCEDE 60k</span>{% else %}<span style="color:#94a3b8; font-size:12px;">—</span>{% endif %}</td>
+<td>{% if item.excedido %}<span class="badge badge-alert">⚠️ EXCEDE</span>{% else %}<span style="color:#94a3b8;">—</span>{% endif %}</td>
 {% for c in item.fila %}<td>{{ c }}</td>{% endfor %}
 </tr>
 {% endfor %}
 </table>
 </div>
 {% else %}
-<p style="text-align:center;">No hay Excel cargado. Sube tu archivo arriba.</p>
+<p style="text-align:center;">No hay Excel cargado. Entra como Admin para subirlo.</p>
 {% endif %}
 </div>
 <script>
@@ -160,36 +199,62 @@ def index():
     hechos = sum(1 for v in estado.values() if v)
     total = len(datos)
     porc = int((hechos / total * 100)) if total > 0 else 0
+    es_admin = session.get("es_admin", False)
+    error_login = session.pop("error_login", False)
 
-    # Buscar columnas Activaciones y Max_Activaciones
-    idx_act = -1
-    idx_max = -1
+    idx_autofile = idx_fix = idx_prod = idx_act = idx_max = -1
     for i, h in enumerate(encabezados):
         hl = h.lower()
+        if "autofile" in hl:
+            idx_autofile = i
+        if "fix" in hl and "id" in hl:
+            idx_fix = i
+        if "producto" in hl or "product" in hl:
+            idx_prod = i
         if "activaciones" in hl and "max" not in hl:
             idx_act = i
         if "max" in hl:
             idx_max = i
 
     datos_info = []
-    excedidos = 0
+    excedidos_info = []
     for idx, fila in enumerate(datos):
         excedido = False
-        if idx_act != -1:
-            act = es_numero(fila[idx_act]) if idx_act < len(fila) else None
+        act = maxv = None
+        if idx_act != -1 and idx_act < len(fila):
+            act = es_numero(fila[idx_act])
             maxv = es_numero(fila[idx_max]) if idx_max != -1 and idx_max < len(fila) else 60000
             if act is not None and maxv is not None and act > maxv:
                 excedido = True
-                excedidos += 1
+                autofile = fila[idx_autofile] if idx_autofile != -1 else ""
+                fix_id = fila[idx_fix] if idx_fix != -1 else f"Fila {idx+1}"
+                producto = fila[idx_prod] if idx_prod != -1 else ""
+                excedidos_info.append({"autofile": autofile, "fix_id": fix_id, "producto": producto, "act": int(act), "maxv": int(maxv), "diferencia": int(act - maxv)})
         datos_info.append({"idx": idx, "fila": fila, "hecho": estado.get(str(idx), False), "excedido": excedido})
 
-    return render_template_string(HTML, encabezados=encabezados, datos_info=datos_info, estado=estado, total=total, hechos=hechos, porc=porc, excedidos=excedidos)
+    return render_template_string(HTML, encabezados=encabezados, datos_info=datos_info, estado=estado, total=total, hechos=hechos, porc=porc, excedidos_info=excedidos_info, es_admin=es_admin, error_login=error_login)
+
+@app.route("/login_admin", methods=["POST"])
+def login_admin():
+    if request.form.get("password") == ADMIN_PASS:
+        session["es_admin"] = True
+    else:
+        session["error_login"] = True
+    return redirect(url_for("index"))
+
+@app.route("/salir_admin")
+def salir_admin():
+    session.pop("es_admin", None)
+    return redirect(url_for("index"))
 
 @app.route("/upload", methods=["POST"])
 def upload():
+    if not session.get("es_admin"):
+        return redirect(url_for("index"))
     archivo = request.files.get("archivo")
     if archivo:
         archivo.save(EXCEL_FILE)
+        guardar_estado({})
     return redirect(url_for("index"))
 
 @app.route("/toggle", methods=["POST"])
@@ -208,6 +273,17 @@ def toggle():
 
 @app.route("/limpiar", methods=["POST"])
 def limpiar():
+    if not session.get("es_admin"):
+        return redirect(url_for("index"))
+    guardar_estado({})
+    return redirect(url_for("index"))
+
+@app.route("/borrar_excel", methods=["POST"])
+def borrar_excel():
+    if not session.get("es_admin"):
+        return redirect(url_for("index"))
+    if os.path.exists(EXCEL_FILE):
+        os.remove(EXCEL_FILE)
     guardar_estado({})
     return redirect(url_for("index"))
 
