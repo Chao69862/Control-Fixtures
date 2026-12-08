@@ -87,13 +87,15 @@ HTML = """
 <a href="/export" class="btn btn-outline-secondary">📤 Exportar</a>
 <a href="/plantilla" class="btn btn-outline-info">📄 Plantilla</a>
 <button class="btn btn-outline-dark" onclick="cargar()">🔄 Actualizar</button>
+<button class="btn btn-outline-danger admin-only" onclick="borrarSeleccionados()">🗑️ Borrar Seleccionados</button>
+<button class="btn btn-danger admin-only" onclick="borrarTodos()">🗑️ Borrar TODO el listado</button>
 <button id="btnAdmin" class="btn btn-dark" onclick="loginAdmin()">🔐 Admin</button>
 <span id="adminStatus" class="badge bg-secondary">Modo: Operador</span>
 </div></div>
 <p class="text-muted small mt-2 mb-0">Operador puede: ver, descargar probes y sumar activaciones. Solo Admin puede: dar de alta, editar kit, importar y eliminar.</p>
 </div>
 <div class="card p-3"><div class="table-responsive"><table class="table table-hover align-middle">
-<thead class="table-dark"><tr><th>Autofile</th><th>Fix ID</th><th>Producto</th><th>Activaciones</th><th>Vida Restante</th><th>Estado</th><th>Set de Test Probes</th><th>Progreso</th><th>Acciones</th></tr></thead>
+<thead class="table-dark"><tr><th><input type="checkbox" id="checkTodos" onclick="toggleTodos(this.checked)"></th><th>Autofile</th>
 <tbody id="tabla"></tbody></table></div></div>
 <div class="card p-3 mt-3"><h5>📋 Historial</h5><div id="historial" style="max-height:250px;overflow:auto"></div></div>
 </div>
@@ -157,7 +159,7 @@ async function cargar(){
     <div class="col-6 col-md-3"><div class="card p-3 text-center bg-danger text-white"><h6>🔴 Rojos</h6><h3>${d.kpis.rojo}</h3></div></div>`;
   document.getElementById('alertaBox').innerHTML = d.kpis.rojo>0 ? `<div class="alert alert-danger alerta fw-bold">⚠️ ALERTA: ${d.kpis.rojo} fixture(s) en ROJO: ${d.rojos.join(', ')}</div>` : `<div class="alert alert-success">✅ Sin alertas</div>`;
   document.getElementById('tabla').innerHTML = fixtures.map(f=>`
-    <tr class="${f.estado.toLowerCase()}"><td><b>${f.autofile}</b></td><td><b>${f.fix_id}</b></td><td>${f.producto}</td>
+<tr class="${f.estado.toLowerCase()}"><td><input type="checkbox" class="check-fix" value="${f.fix_id}"></td><td><b>${f.autofile}</b></td>
     <td>${f.activaciones} / ${f.max_activaciones}</td><td>${f.restante.toFixed(1)}%</td>
     <td><span class="badge ${f.estado=='VERDE'?'bg-success':f.estado=='NARANJA'?'bg-warning text-dark':'bg-danger'}">${f.estado}</span></td>
     <td><button class="btn btn-sm btn-info" onclick='verProbes("${f.fix_id}")'>📌 Ver Set (${f.total_pines} pines)</button></td>
@@ -202,6 +204,25 @@ async function importar(input){
   if(!isAdmin) return alert('Solo Admin puede importar');
   let fd=new FormData(); fd.append('file', input.files[0]);
   let r=await fetch('/import',{method:'POST',body:fd}); let d=await r.json(); alert(d.mensaje || d.error); cargar();
+}
+function toggleTodos(checked){
+  document.querySelectorAll('.check-fix').forEach(c => c.checked = checked);
+}
+async function borrarSeleccionados(){
+  if(!isAdmin) return alert('Solo Admin puede borrar');
+  let ids = [...document.querySelectorAll('.check-fix:checked')].map(c => c.value);
+  if(ids.length === 0) return alert('Selecciona al menos 1 fixture con el cuadrito de la izquierda');
+  if(!confirm('¿Borrar ' + ids.length + ' fixture(s) seleccionados? ' + ids.join(', '))) return;
+  let r = await fetch('/api/fixtures/borrar_seleccionados',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:ids})});
+  let d = await r.json(); if(d.error) alert(d.error); else cargar();
+}
+async function borrarTodos(){
+  if(!isAdmin) return alert('Solo Admin puede borrar');
+  if(!confirm('¿SEGURO? Vas a borrar TODO el listado completo. No se puede deshacer.')) return;
+  let conf = prompt('Escribe BORRAR TODO para confirmar:');
+  if(conf !== 'BORRAR TODO') return alert('No se borró nada, no escribiste BORRAR TODO');
+  let r = await fetch('/api/fixtures/borrar_todos',{method:'POST'});
+  let d = await r.json(); if(d.error) alert(d.error); else cargar();
 }
 cargar(); checkAdmin(); setInterval(cargar, 60000);
 </script></body></html>
@@ -423,6 +444,31 @@ def do_import():
     finally:
         con.close()
     return jsonify({"mensaje": f"Importados {count} fixtures"})
+@app.route("/api/fixtures/borrar_seleccionados", methods=["POST"])
+@admin_required
+def borrar_seleccionados():
+    d = request.json or {}
+    ids = d.get("ids", [])
+    if not ids:
+        return jsonify({"error": "No seleccionaste ninguno"}), 400
+    con = get_db()
+    cur = con.cursor()
+    for fix_id in ids:
+        cur.execute("DELETE FROM fixtures WHERE fix_id=?", (fix_id,))
+        cur.execute("DELETE FROM historial WHERE fix_id=?", (fix_id,))
+    con.commit()
+    con.close()
+    return jsonify({"ok": True, "borrados": len(ids)})
 
+@app.route("/api/fixtures/borrar_todos", methods=["POST"])
+@admin_required
+def borrar_todos():
+    con = get_db()
+    cur = con.cursor()
+    cur.execute("DELETE FROM fixtures")
+    cur.execute("DELETE FROM historial")
+    con.commit()
+    con.close()
+    return jsonify({"ok": True})
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000)
