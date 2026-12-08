@@ -1,7 +1,6 @@
 # app.py - Control Fixtures ICT Keysight V6 - Admin Bulk Delete + Import Tolerante
 import os, json, re, io
 from flask import Flask, render_template_string, request, redirect, url_for, session, send_file, flash
-import pandas as pd
 
 app = Flask(__name__)
 app.secret_key = "keysight-ict-2026-v6"
@@ -226,7 +225,10 @@ def importar():
         if file.filename.endswith(".csv"):
             df = pd.read_csv(file)
         else:
-            df = pd.read_excel(file)
+        from openpyxl import load_workbook
+wb = load_workbook("fixtures.xlsx")
+ws = wb.active
+datos = list(ws.values)
         # Normalizar encabezados
         df.columns = [c for c in df.columns]
         col_map = {}
