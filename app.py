@@ -225,7 +225,7 @@ def importar():
         if file.filename.endswith(".csv"):
             df = pd.read_csv(file)
         else:
-        from openpyxl import load_workbook
+from openpyxl import load_workbook
 wb = load_workbook("fixtures.xlsx")
 ws = wb.active
 datos = list(ws.values)
