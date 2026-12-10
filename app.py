@@ -1,5 +1,7 @@
-# app.py - Control Fixtures ICT Keysight V5
-# CAMBIOS: 1) Encabezado con nombre del fixture 2) Respaldo automatico al modificar activaciones
+# app.py - Control Fixtures ICT Keysight V5 - MODIFICADO
+# CAMBIOS: Ventana principal muestra Fix ID, Type, Assembly, Counter, Test Probe Set
+# Test Probe Set = valores de Set de Pines, columnas D en adelante (PNs) para cada Fix ID de C3 en adelante
+# Import directo de LENOVO_2026_FIXTURE.xlsx (Fixtures_Lenovo + Set de Pines)
 import sqlite3, csv, io, os, json
 from datetime import datetime
 from flask import Flask, request, jsonify, render_template_string, send_file, session
@@ -11,8 +13,6 @@ ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin123")
 
 DB = "ControlFixtures.db"
 VIDA_DEFAULT = 60000
-
-# --- NUEVO: Carpeta de respaldos automaticos ---
 CARPETA_RESPALDOS = "Respaldos"
 os.makedirs(CARPETA_RESPALDOS, exist_ok=True)
 
@@ -33,6 +33,12 @@ def init_db():
         max_activaciones INTEGER DEFAULT 60000,
         set_probes TEXT DEFAULT '[]',
         fecha_alta TEXT)""")
+    # NUEVO: Agrega Type y Assembly si la DB ya existia
+    for col in ["tipo TEXT DEFAULT ''", "assembly TEXT DEFAULT ''"]:
+        try:
+            cur.execute(f"ALTER TABLE fixtures ADD COLUMN {col}")
+        except:
+            pass
     cur.execute("""CREATE TABLE IF NOT EXISTS historial (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         fix_id TEXT NOT NULL,
@@ -64,9 +70,7 @@ def contar_pines(set_probes_json):
     except:
         return 0, []
 
-# --- NUEVO: Guarda un Excel de respaldo cada que cambian activaciones ---
 def guardar_respaldo(motivo="activaciones"):
-    """Genera Respaldos/ControlFixtures_YYYY-MM-DD_HHMMSS.xlsx con todo el listado + historial. Devuelve el nombre del archivo."""
     try:
         import openpyxl
         con = get_db()
@@ -76,22 +80,23 @@ def guardar_respaldo(motivo="activaciones"):
         cur.execute("SELECT fix_id,cantidad,fecha,nota FROM historial ORDER BY id DESC LIMIT 200")
         hist = cur.fetchall()
         con.close()
-
         wb = openpyxl.Workbook()
         ws = wb.active
         ws.title = "Fixtures"
         ws.append([f"RESPALDO AUTOMATICO - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - Motivo: {motivo}"])
-        ws.append(["Autofile", "Fix ID", "Producto", "Activaciones", "Max_Activaciones", "Vida Restante %", "Estado", "Total Pines", "Set Probes"])
+        ws.append(["Autofile", "Fix ID", "Type", "Assembly", "Producto", "Activaciones", "Max_Activaciones", "Vida Restante %", "Estado", "Total Pines", "Set Probes"])
         for r in rows:
             est, rest = status(r["activaciones"], r["max_activaciones"])
             total, probes = contar_pines(r["set_probes"])
             txt = " | ".join([f"{p['tipo']}:{p['cantidad']}" for p in probes])
-            ws.append([r["autofile"], r["fix_id"], r["producto"], r["activaciones"], r["max_activaciones"], round(rest, 1), est, total, txt])
+            # NUEVO: Type y Assembly en respaldo
+            tipo = r["tipo"] if "tipo" in r.keys() else ""
+            assembly = r["assembly"] if "assembly" in r.keys() else ""
+            ws.append([r["autofile"], r["fix_id"], tipo, assembly, r["producto"], r["activaciones"], r["max_activaciones"], round(rest, 1), est, total, txt])
         ws2 = wb.create_sheet("Historial")
         ws2.append(["Fix ID", "Cantidad", "Fecha", "Nota"])
         for h in hist:
             ws2.append([h["fix_id"], h["cantidad"], h["fecha"], h["nota"]])
-
         nombre = f"ControlFixtures_{datetime.now().strftime('%Y-%m-%d_%H%M%S')}.xlsx"
         ruta = os.path.join(CARPETA_RESPALDOS, nombre)
         wb.save(ruta)
@@ -113,11 +118,10 @@ HTML = """
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Control Fixtures ICT Keysight - V5</title>
 <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-<style>body{background:#f2f4f7} .verde{background:#d4edda} .naranja{background:#ffe8b3} .rojo{background:#f8d7da} .progress{height:10px} .alerta{animation: blink 1s infinite} @keyframes blink{50%{opacity:.5}}</style></head>
+<style>body{background:#f2f4f7} .verde{background:#d4edda} .naranja{background:#ffe8b3} .rojo{background:#f8d7da} .progress{height:10px} .alerta{animation: blink 1s infinite} @keyframes blink{50%{opacity:.5}} .probes-cell{max-width:320px;font-size:12px;white-space:normal} .probes-cell small{display:block}</style></head>
 <body>
 <div class="container-fluid p-3">
 <h3 class="fw-bold">🔧 Control Fixtures ICT Keysight <span class="badge bg-primary">V5</span> <span class="badge bg-success">En línea</span></h3>
-<!-- NUEVO: Encabezado con nombre del fixture seleccionado + ultimo respaldo -->
 <div class="alert alert-info py-2 mb-2 d-flex justify-content-between align-items-center flex-wrap gap-2">
   <span id="fixtureHeader">📌 <b>Fixture seleccionado:</b> <span class="text-muted">Ninguno - haz clic en ✏️ para ver su nombre aquí</span></span>
   <span><small>Último respaldo:</small> <span id="respaldoStatus" class="badge bg-secondary">Sin respaldo aún</span> <a id="btnUltimoRespaldo" href="/ultimo_respaldo" class="btn btn-sm btn-outline-primary" style="display:none">📥 Descargar último respaldo</a></span>
@@ -125,7 +129,7 @@ HTML = """
 <div class="row g-2 my-2" id="kpis"></div>
 <div id="alertaBox"></div>
 <div class="card p-3 mb-3"><div class="row g-2">
-<div class="col-md-3"><input id="buscar" class="form-control" placeholder="🔍 Buscar Autofile, Fix ID, Producto..." oninput="cargar()"></div>
+<div class="col-md-3"><input id="buscar" class="form-control" placeholder="🔍 Buscar Autofile, Fix ID, Type, Assembly..." oninput="cargar()"></div>
 <div class="col-md-9 d-flex gap-2 flex-wrap align-items-center">
 <button class="btn btn-success admin-only" data-bs-toggle="modal" data-bs-target="#modalAlta">➕ Alta Fixture</button>
 <button class="btn btn-outline-primary admin-only" onclick="document.getElementById('fileImport').click()">📥 Importar Excel/CSV</button>
@@ -138,11 +142,11 @@ HTML = """
 <button id="btnAdmin" class="btn btn-dark" onclick="loginAdmin()">🔐 Admin</button>
 <span id="adminStatus" class="badge bg-secondary">Modo: Operador</span>
 </div></div>
-<p class="text-muted small mt-2 mb-0">Operador puede: ver, descargar probes y sumar activaciones. Solo Admin puede: dar de alta, editar kit, importar y eliminar. Cada cambio de activaciones guarda un respaldo automático en la carpeta Respaldos/.</p>
+<p class="text-muted small mt-2 mb-0">Operador puede: ver, descargar probes y sumar activaciones. Solo Admin puede: dar de alta, editar kit, importar y eliminar. Cada cambio de activaciones guarda un respaldo automático en Respaldos/.</p>
 </div>
 <div class="card p-3"><div class="table-responsive"><table class="table table-hover align-middle">
-<!-- NUEVO: Encabezado completo con nombre del fixture -->
-<thead class="table-dark"><tr><th><input type="checkbox" id="checkTodos" onclick="toggleTodos(this.checked)"></th><th>Autofile</th><th>Fix ID</th><th>Producto</th><th>Activaciones</th><th>% Restante</th><th>Estado</th><th>Set Probes</th><th>Vida</th><th>Acción</th></tr></thead>
+<!-- NUEVO: Ventana principal con Fix ID, Type, Assembly, Counter, Test Probe Set -->
+<thead class="table-dark"><tr><th><input type="checkbox" id="checkTodos" onclick="toggleTodos(this.checked)"></th><th>Autofile</th><th>Fix ID</th><th>Type</th><th>Assembly</th><th>Counter</th><th>% Restante</th><th>Estado</th><th>Test Probe Set (PNs D en adelante)</th><th>Vida</th><th>Acción</th></tr></thead>
 <tbody id="tabla"></tbody></table></div></div>
 <div class="card p-3 mt-3"><h5>📋 Historial</h5><div id="historial" style="max-height:250px;overflow:auto"></div></div>
 </div>
@@ -150,21 +154,24 @@ HTML = """
 <div class="modal-body d-grid gap-2">
 <input id="f_autofile" class="form-control" placeholder="Autofile * ej. AUTO_1234">
 <input id="f_fix" class="form-control" placeholder="Fix ID * ej. FIX-001">
-<input id="f_prod" class="form-control" placeholder="Producto * ej. Board XYZ">
-<input id="f_act" type="number" class="form-control" placeholder="Activaciones actuales" value="0">
+<input id="f_tipo" class="form-control" placeholder="Type * ej. ICT Fixture">
+<input id="f_assembly" class="form-control" placeholder="Assembly * ej. C2184 SCM">
+<input id="f_prod" class="form-control" placeholder="Producto * ej. ICT Fixture - C2184 SCM">
+<input id="f_act" type="number" class="form-control" placeholder="Activaciones actuales / Counter" value="0">
 <input id="f_max" type="number" class="form-control" placeholder="Max Activaciones" value="60000">
-<label class="fw-bold mt-2">Set de Test Probes - Uno por linea: Tipo, Cantidad Ej: P50-B1, 120</label>
-<textarea id="f_probes" class="form-control" rows="4" placeholder="P50-B1, 120\\nP75-D2, 80\\nGKS-100, 45"></textarea>
+<label class="fw-bold mt-2">Set de Test Probes - Uno por linea: Tipo, Cantidad Ej: B02-02-13-M000991, 10</label>
+<textarea id="f_probes" class="form-control" rows="4" placeholder="B02-02-13-M000991, 10\\nB02-02-13-M002161, 10\\n050-PRP2509H-S, 10"></textarea>
 <button class="btn btn-success" onclick="alta()">Guardar</button></div></div></div></div>
 <div class="modal fade" id="modalEdit"><div class="modal-dialog modal-lg"><div class="modal-content"><div class="modal-header"><h5 id="editTitle">Editar / Sumar Activaciones</h5><button class="btn-close" data-bs-dismiss="modal"></button></div>
 <div class="modal-body d-grid gap-2">
 <input type="hidden" id="e_old_fix"><input id="e_autofile" class="form-control" placeholder="Autofile"><input id="e_fix" class="form-control" placeholder="Fix ID">
-<input id="e_prod" class="form-control" placeholder="Producto"><input id="e_act" type="number" class="form-control" placeholder="Activaciones"><input id="e_max" type="number" class="form-control" placeholder="Max">
+<input id="e_tipo" class="form-control" placeholder="Type"><input id="e_assembly" class="form-control" placeholder="Assembly">
+<input id="e_prod" class="form-control" placeholder="Producto"><input id="e_act" type="number" class="form-control" placeholder="Activaciones / Counter"><input id="e_max" type="number" class="form-control" placeholder="Max">
 <div class="card p-2 bg-light"><b>Para todos (Operador y Admin): Sumar Activaciones</b>
 <input id="e_sumar" type="number" class="form-control mt-1" placeholder="➕ Sumar activaciones (ej. 150)"><input id="e_nota" class="form-control mt-1" placeholder="Nota (ej. Turno 1)">
 <button class="btn btn-warning mt-2" onclick="sumar()">🔄 Sumar Activaciones</button><small class="text-muted">Al sumar, se guarda automáticamente un respaldo Excel en Respaldos/ y se descarga.</small></div>
 <div class="card p-2 border-danger admin-section"><b class="text-danger">Solo Admin: Editar Kit / Datos del Fixture</b>
-<label class="fw-bold mt-1">Set de Test Probes (Tipo, Cantidad por linea)</label>
+<label class="fw-bold mt-1">Set de Test Probes (PN, Cantidad por linea - desde columna D en adelante)</label>
 <textarea id="e_probes" class="form-control" rows="4"></textarea>
 <div class="d-flex gap-2 mt-2"><button class="btn btn-primary flex-fill" onclick="guardarEdicion()">💾 Guardar Edición del Kit</button>
 <button class="btn btn-danger" onclick="eliminar()">🗑️ Eliminar Fixture</button></div></div>
@@ -180,6 +187,11 @@ function parseProbesText(text){
   }).filter(p=>p.tipo);
 }
 function probesToText(probes){ return (probes||[]).map(p=>p.tipo+', '+p.cantidad).join('\\n'); }
+// NUEVO: Formato corto para la celda Test Probe Set en ventana principal
+function probesToCell(probes){
+  if(!probes || !probes.length) return '<span class="text-muted">Sin probes</span>';
+  return probes.map(p=>`<small><b>${p.tipo}</b>: ${p.cantidad}</small>`).join('');
+}
 async function checkAdmin(){
   let r = await fetch('/api/me'); let d = await r.json(); isAdmin = d.is_admin;
   document.getElementById('adminStatus').innerText = isAdmin ? 'Modo: ADMINISTRADOR ✅' : 'Modo: Operador';
@@ -205,35 +217,33 @@ async function cargar(){
     <div class="col-6 col-md-3"><div class="card p-3 text-center bg-warning"><h6>🟠 Naranjas</h6><h3>${d.kpis.naranja}</h3></div></div>
     <div class="col-6 col-md-3"><div class="card p-3 text-center bg-danger text-white"><h6>🔴 Rojos</h6><h3>${d.kpis.rojo}</h3></div></div>`;
   document.getElementById('alertaBox').innerHTML = d.kpis.rojo>0 ? `<div class="alert alert-danger alerta fw-bold">⚠️ ALERTA: ${d.kpis.rojo} fixture(s) en ROJO: ${d.rojos.join(', ')}</div>` : `<div class="alert alert-success">✅ Sin alertas</div>`;
-  // NUEVO: Fila completa con Fix ID y Producto para que coincida con el encabezado
+  // NUEVO: Fila principal con Fix ID, Type, Assembly, Counter, Test Probe Set
   document.getElementById('tabla').innerHTML = fixtures.map(f=>`
-<tr class="${f.estado.toLowerCase()}"><td><input type="checkbox" class="check-fix" value="${f.fix_id}"></td><td><b>${f.autofile}</b></td><td><b>${f.fix_id}</b></td><td>${f.producto}</td>
-    <td>${f.activaciones} / ${f.max_activaciones}</td><td>${f.restante.toFixed(1)}%</td>
+<tr class="${f.estado.toLowerCase()}"><td><input type="checkbox" class="check-fix" value="${f.fix_id}"></td><td><b>${f.autofile}</b></td><td><b>${f.fix_id}</b></td><td>${f.tipo||''}</td><td>${f.assembly||''}</td>
+    <td><b>${f.activaciones}</b> / ${f.max_activaciones}</td><td>${f.restante.toFixed(1)}%</td>
     <td><span class="badge ${f.estado=='VERDE'?'bg-success':f.estado=='NARANJA'?'bg-warning text-dark':'bg-danger'}">${f.estado}</span></td>
-    <td><button class="btn btn-sm btn-info" onclick='verProbes("${f.fix_id}")'>📌 Ver Set (${f.total_pines} pines)</button></td>
+    <td class="probes-cell"><button class="btn btn-sm btn-info mb-1" onclick='verProbes("${f.fix_id}")'>📌 Ver Set (${f.total_pines} pines)</button><br>${probesToCell(f.set_probes)}</td>
     <td><div class="progress"><div class="progress-bar ${f.estado=='VERDE'?'bg-success':f.estado=='NARANJA'?'bg-warning':'bg-danger'}" style="width:${f.restante}%"></div></div><small>${f.restante.toFixed(0)}% restante</small></td>
     <td><button class="btn btn-sm btn-primary" onclick='editar(${JSON.stringify(f)})'>✏️</button></td></tr>`).join('');
   let h=await (await fetch('/api/historial')).json();
   document.getElementById('historial').innerHTML = h.map(x=>`<div class="border-bottom py-1"><small>${x.fecha} | <b>${x.fix_id}</b> | +${x.cantidad} | ${x.nota}</small></div>`).join('') || '<small>Sin historial</small>';
-  // NUEVO: Mostrar ultimo respaldo si existe
   try{ let rb=await (await fetch('/api/ultimo_respaldo')).json(); if(rb.archivo){ document.getElementById('respaldoStatus').innerText=rb.archivo; document.getElementById('respaldoStatus').className='badge bg-success'; document.getElementById('btnUltimoRespaldo').style.display=''; } }catch(e){}
 }
 async function alta(){
   if(!isAdmin) return alert('Solo el Administrador puede dar de alta. Dale clic a 🔐 Admin');
-  let body={autofile:f_autofile.value, fix_id:f_fix.value, producto:f_prod.value, activaciones:parseInt(f_act.value||0), max_activaciones:parseInt(f_max.value||60000), set_probes: parseProbesText(f_probes.value)};
+  let body={autofile:f_autofile.value, fix_id:f_fix.value, tipo:f_tipo.value, assembly:f_assembly.value, producto:f_prod.value|| (f_tipo.value+' - '+f_assembly.value), activaciones:parseInt(f_act.value||0), max_activaciones:parseInt(f_max.value||60000), set_probes: parseProbesText(f_probes.value)};
   let r=await fetch('/api/fixtures',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   let d=await r.json(); if(d.error) alert(d.error); else location.reload();
 }
 function editar(f){
-  // NUEVO: Encabezado con nombre del fixture
-  document.getElementById('editTitle').innerText = `Editar - ${f.fix_id} | ${f.producto} | ${f.autofile}`;
-  document.getElementById('fixtureHeader').innerHTML = `📌 <b>Fixture seleccionado:</b> <b>${f.fix_id}</b> | ${f.producto} | Autofile: <b>${f.autofile}</b> | Activaciones: <b>${f.activaciones} / ${f.max_activaciones}</b> | Estado: <b>${f.estado}</b>`;
-  e_old_fix.value=f.fix_id; e_autofile.value=f.autofile; e_fix.value=f.fix_id; e_prod.value=f.producto; e_act.value=f.activaciones; e_max.value=f.max_activaciones; e_probes.value=probesToText(f.set_probes); e_sumar.value=''; e_nota.value='';
+  document.getElementById('editTitle').innerText = `Editar - ${f.fix_id} | ${f.tipo||''} | ${f.assembly||''} | ${f.autofile}`;
+  document.getElementById('fixtureHeader').innerHTML = `📌 <b>Fixture seleccionado:</b> <b>${f.fix_id}</b> | Type: <b>${f.tipo||''}</b> | Assembly: <b>${f.assembly||''}</b> | Autofile: <b>${f.autofile}</b> | Counter: <b>${f.activaciones} / ${f.max_activaciones}</b> | Estado: <b>${f.estado}</b>`;
+  e_old_fix.value=f.fix_id; e_autofile.value=f.autofile; e_fix.value=f.fix_id; e_tipo.value=f.tipo||''; e_assembly.value=f.assembly||''; e_prod.value=f.producto; e_act.value=f.activaciones; e_max.value=f.max_activaciones; e_probes.value=probesToText(f.set_probes); e_sumar.value=''; e_nota.value='';
   new bootstrap.Modal(document.getElementById('modalEdit')).show();
 }
 async function guardarEdicion(){
   if(!isAdmin) return alert('Solo Admin puede editar el Kit');
-  let body={autofile:e_autofile.value, fix_id:e_fix.value, producto:e_prod.value, activaciones:parseInt(e_act.value), max_activaciones:parseInt(e_max.value), set_probes: parseProbesText(e_probes.value)};
+  let body={autofile:e_autofile.value, fix_id:e_fix.value, tipo:e_tipo.value, assembly:e_assembly.value, producto:e_prod.value, activaciones:parseInt(e_act.value), max_activaciones:parseInt(e_max.value), set_probes: parseProbesText(e_probes.value)};
   let r=await fetch('/api/fixtures/'+encodeURIComponent(e_old_fix.value),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   let d=await r.json(); if(d.error) alert(d.error); else { if(d.respaldo) alert('✅ Respaldo guardado: '+d.respaldo); location.reload(); }
 }
@@ -241,7 +251,6 @@ async function sumar(){
   let cant=parseInt(e_sumar.value||0); if(!cant) return alert('Pon cuantas activaciones sumas');
   let r=await fetch('/api/activar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fix_id:e_old_fix.value,cantidad:cant,nota:e_nota.value||'Actualizacion web'})});
   let d=await r.json(); if(d.alerta_rojo) alert('⚠️ ALERTA: Este fixture ya quedo en ROJO.');
-  // NUEVO: Descargar automaticamente el respaldo que acaba de guardarse
   if(d.respaldo){
     document.getElementById('respaldoStatus').innerText = d.respaldo;
     let a=document.createElement('a'); a.href='/respaldo/'+encodeURIComponent(d.respaldo); a.download=d.respaldo; document.body.appendChild(a); a.click(); a.remove();
@@ -251,11 +260,10 @@ async function sumar(){
 async function eliminar(){ if(!isAdmin) return alert('Solo Admin puede eliminar'); if(!confirm('¿Eliminar '+e_old_fix.value+'?')) return; await fetch('/api/fixtures/'+encodeURIComponent(e_old_fix.value),{method:'DELETE'}); location.reload(); }
 function verProbes(fix_id){
   let f=fixtures.find(x=>x.fix_id==fix_id); if(!f) return; currentProbesFix=f;
-  document.getElementById('probesTitle').innerText=`Set de Test Probes - ${f.fix_id} | ${f.producto} | Autofile: ${f.autofile}`;
-  // NUEVO: Tambien deja el nombre en el encabezado principal
-  document.getElementById('fixtureHeader').innerHTML = `📌 <b>Fixture seleccionado:</b> <b>${f.fix_id}</b> | ${f.producto} | Autofile: <b>${f.autofile}</b>`;
+  document.getElementById('probesTitle').innerText=`Set de Test Probes - ${f.fix_id} | ${f.tipo||''} | ${f.assembly||''} | Autofile: ${f.autofile}`;
+  document.getElementById('fixtureHeader').innerHTML = `📌 <b>Fixture seleccionado:</b> <b>${f.fix_id}</b> | Type: <b>${f.tipo||''}</b> | Assembly: <b>${f.assembly||''}</b> | Autofile: <b>${f.autofile}</b>`;
   let rows=(f.set_probes||[]).map(p=>`<tr><td>${p.tipo}</td><td><b>${p.cantidad}</b></td></tr>`).join('') || '<tr><td colspan=2>Sin probes capturados. El Admin debe cargarlos.</td></tr>';
-  document.getElementById('probesBody').innerHTML=`<div class="alert alert-info"><b>Total de pines: ${f.total_pines}</b> | Total tipos: ${(f.set_probes||[]).length}</div><table class="table table-striped"><thead><tr><th>Tipo de Probe</th><th>Cantidad de Pines</th></tr></thead><tbody>${rows}</tbody></table>`;
+  document.getElementById('probesBody').innerHTML=`<div class="alert alert-info"><b>Fix ID: ${f.fix_id}</b> | Type: ${f.tipo||''} | Assembly: ${f.assembly||''} | <b>Total de pines: ${f.total_pines}</b> | Total tipos: ${(f.set_probes||[]).length}</div><table class="table table-striped"><thead><tr><th>PN / Tipo de Probe (Col. D en adelante)</th><th>Cantidad</th></tr></thead><tbody>${rows}</tbody></table>`;
   new bootstrap.Modal(document.getElementById('modalProbes')).show();
 }
 function descargarProbes(){ if(currentProbesFix) window.location.href='/probes/'+encodeURIComponent(currentProbesFix.fix_id)+'/csv'; }
@@ -316,7 +324,7 @@ def api_fixtures():
     cur = con.cursor()
     if q:
         like = f"%{q}%"
-        cur.execute("SELECT * FROM fixtures WHERE autofile LIKE ? OR fix_id LIKE ? OR producto LIKE ? ORDER BY fix_id", (like, like, like))
+        cur.execute("SELECT * FROM fixtures WHERE autofile LIKE ? OR fix_id LIKE ? OR producto LIKE ? OR tipo LIKE ? OR assembly LIKE ? ORDER BY fix_id", (like, like, like, like, like))
     else:
         cur.execute("SELECT * FROM fixtures ORDER BY fix_id")
     rows = cur.fetchall()
@@ -334,7 +342,8 @@ def api_fixtures():
         else:
             rojo += 1
             rojos.append(r["fix_id"])
-        out.append({"autofile": r["autofile"], "fix_id": r["fix_id"], "producto": r["producto"], "activaciones": r["activaciones"], "max_activaciones": r["max_activaciones"], "estado": est, "restante": rest, "set_probes": probes, "total_pines": total_pines})
+        # NUEVO: Devuelve tipo y assembly separados
+        out.append({"autofile": r["autofile"], "fix_id": r["fix_id"], "tipo": r["tipo"] if "tipo" in r.keys() else "", "assembly": r["assembly"] if "assembly" in r.keys() else "", "producto": r["producto"], "activaciones": r["activaciones"], "max_activaciones": r["max_activaciones"], "estado": est, "restante": rest, "set_probes": probes, "total_pines": total_pines})
     return jsonify({"fixtures": out, "kpis": {"total": len(out), "verde": verde, "naranja": naranja, "rojo": rojo}, "rojos": rojos})
 
 @app.route("/api/fixtures", methods=["POST"])
@@ -346,8 +355,8 @@ def api_add():
     con = get_db()
     cur = con.cursor()
     try:
-        cur.execute("INSERT INTO fixtures (autofile,fix_id,producto,activaciones,max_activaciones,set_probes,fecha_alta) VALUES (?,?,?,?,?,?,?)",
-                    (d["autofile"], d["fix_id"], d["producto"], d.get("activaciones", 0), d.get("max_activaciones", VIDA_DEFAULT), json.dumps(d.get("set_probes", [])), datetime.now().strftime("%Y-%m-%d %H:%M")))
+        cur.execute("INSERT INTO fixtures (autofile,fix_id,producto,activaciones,max_activaciones,set_probes,fecha_alta,tipo,assembly) VALUES (?,?,?,?,?,?,?,?,?)",
+                    (d["autofile"], d["fix_id"], d["producto"], d.get("activaciones", 0), d.get("max_activaciones", VIDA_DEFAULT), json.dumps(d.get("set_probes", [])), datetime.now().strftime("%Y-%m-%d %H:%M"), d.get("tipo",""), d.get("assembly","")))
         con.commit()
     except sqlite3.IntegrityError:
         return jsonify({"error": "Fix ID ya existe"}), 400
@@ -362,11 +371,10 @@ def api_edit(fix_id):
     cur = con.cursor()
     if request.method == "PUT":
         d = request.json or {}
-        cur.execute("UPDATE fixtures SET autofile=?,fix_id=?,producto=?,activaciones=?,max_activaciones=?,set_probes=? WHERE fix_id=?",
-                    (d["autofile"], d["fix_id"], d["producto"], d["activaciones"], d["max_activaciones"], json.dumps(d.get("set_probes", [])), fix_id))
+        cur.execute("UPDATE fixtures SET autofile=?,fix_id=?,producto=?,activaciones=?,max_activaciones=?,set_probes=?,tipo=?,assembly=? WHERE fix_id=?",
+                    (d["autofile"], d["fix_id"], d["producto"], d["activaciones"], d["max_activaciones"], json.dumps(d.get("set_probes", [])), d.get("tipo",""), d.get("assembly",""), fix_id))
         con.commit()
         con.close()
-        # NUEVO: Si se edito activaciones, guardar respaldo
         respaldo = guardar_respaldo(motivo=f"Edicion activaciones {fix_id}")
         return jsonify({"ok": True, "respaldo": respaldo})
     else:
@@ -389,11 +397,9 @@ def api_activar():
     con.commit()
     con.close()
     est, _ = status(row["activaciones"], row["max_activaciones"]) if row else ("", 0)
-    # NUEVO: Guardar documento cada que se modifican activaciones
     respaldo = guardar_respaldo(motivo=f"Sumar {cant} a {fix_id}")
     return jsonify({"ok": True, "alerta_rojo": est == "ROJO", "respaldo": respaldo})
 
-# --- NUEVO: Rutas para descargar respaldos ---
 @app.route("/api/ultimo_respaldo")
 def ultimo_respaldo_info():
     archivos = sorted([f for f in os.listdir(CARPETA_RESPALDOS) if f.endswith(".xlsx")])
@@ -403,7 +409,6 @@ def ultimo_respaldo_info():
 
 @app.route("/respaldo/<nombre>")
 def descargar_respaldo(nombre):
-    # Evita path traversal
     nombre = os.path.basename(nombre)
     ruta = os.path.join(CARPETA_RESPALDOS, nombre)
     if not os.path.exists(ruta):
@@ -439,11 +444,13 @@ def probes_csv(fix_id):
     bio = io.StringIO()
     w = csv.writer(bio)
     w.writerow(["Fix ID", fix_id])
+    w.writerow(["Type", r["tipo"] if "tipo" in r.keys() else ""])
+    w.writerow(["Assembly", r["assembly"] if "assembly" in r.keys() else ""])
     w.writerow(["Producto", r["producto"]])
     w.writerow(["Autofile", r["autofile"]])
     w.writerow(["Total Pines", total])
     w.writerow([])
-    w.writerow(["Tipo de Probe", "Cantidad de Pines"])
+    w.writerow(["PN / Tipo de Probe (Col. D en adelante)", "Cantidad"])
     for p in probes:
         w.writerow([p["tipo"], p["cantidad"]])
     bio.seek(0)
@@ -456,9 +463,9 @@ def plantilla():
         wb = openpyxl.Workbook()
         ws = wb.active
         ws.title = "Fixtures"
-        ws.append(["Autofile", "Fix ID", "Producto", "Activaciones", "Max_Activaciones", "Set_Probes_Ejemplo"])
+        ws.append(["Autofile", "Fix ID", "Type", "Assembly", "Producto", "Activaciones", "Max_Activaciones", "Set_Probes_Ejemplo"])
         for i in range(1, 31):
-            ws.append([f"AUTO-{1000+i}", f"FIX-{i:03d}", f"Producto {i}", 0, VIDA_DEFAULT, "P50-B1, 120 | P75-D2, 80"])
+            ws.append([f"AUTO-{1000+i}", f"FIX-{i:03d}", "ICT Fixture", f"Producto {i}", f"ICT Fixture - Producto {i}", 0, VIDA_DEFAULT, "B02-02-13-M000991, 10 | B02-02-13-M002161, 10 | 050-PRP2509H-S, 10"])
         bio = io.BytesIO()
         wb.save(bio)
         bio.seek(0)
@@ -466,9 +473,9 @@ def plantilla():
     except Exception:
         bio = io.StringIO()
         w = csv.writer(bio)
-        w.writerow(["Autofile", "Fix ID", "Producto", "Activaciones", "Max_Activaciones"])
+        w.writerow(["Autofile", "Fix ID", "Type", "Assembly", "Producto", "Activaciones", "Max_Activaciones"])
         for i in range(1, 31):
-            w.writerow([f"AUTO-{1000+i}", f"FIX-{i:03d}", f"Producto {i}", 0, VIDA_DEFAULT])
+            w.writerow([f"AUTO-{1000+i}", f"FIX-{i:03d}", "ICT Fixture", f"Producto {i}", f"ICT Fixture - Producto {i}", 0, VIDA_DEFAULT])
         bio.seek(0)
         return send_file(io.BytesIO(bio.getvalue().encode()), download_name="Plantilla_Fixtures_V5.csv", as_attachment=True)
 
@@ -483,18 +490,59 @@ def export():
         import openpyxl
         wb = openpyxl.Workbook()
         ws = wb.active
-        ws.append(["Autofile", "Fix ID", "Producto", "Activaciones", "Max_Activaciones", "Vida Restante %", "Estado", "Total Pines", "Set Probes"])
+        ws.append(["Autofile", "Fix ID", "Type", "Assembly", "Producto", "Activaciones", "Max_Activaciones", "Vida Restante %", "Estado", "Total Pines", "Set Probes"])
         for r in rows:
             est, rest = status(r["activaciones"], r["max_activaciones"])
             total, probes = contar_pines(r["set_probes"])
             txt = " | ".join([f"{p['tipo']}:{p['cantidad']}" for p in probes])
-            ws.append([r["autofile"], r["fix_id"], r["producto"], r["activaciones"], r["max_activaciones"], round(rest, 1), est, total, txt])
+            tipo = r["tipo"] if "tipo" in r.keys() else ""
+            assembly = r["assembly"] if "assembly" in r.keys() else ""
+            ws.append([r["autofile"], r["fix_id"], tipo, assembly, r["producto"], r["activaciones"], r["max_activaciones"], round(rest, 1), est, total, txt])
         bio = io.BytesIO()
         wb.save(bio)
         bio.seek(0)
         return send_file(bio, download_name="ControlFixtures_V5.xlsx", as_attachment=True)
     except Exception as e:
         return str(e), 500
+
+# --- NUEVO: Import LENOVO - Lee Fix ID de C3 en adelante y PNs de D2 en adelante ---
+def leer_set_pines_lenovo(wb):
+    """Hoja Set de Pines: A=Type, B=Assembly, C=Fix Id, D en adelante=PNs. Devuelve {FixId: [{tipo:PN, cantidad:valor}]}"""
+    if "Set de Pines" not in wb.sheetnames:
+        return {}
+    ws = wb["Set de Pines"]
+    filas = list(ws.values)
+    if len(filas) < 3:
+        return {}
+    # Fila 2 (indice 1) = encabezados, D en adelante = PNs
+    headers = filas[1]
+    pns = []
+    for idx in range(3, len(headers)):
+        pn = str(headers[idx] or "").strip()
+        if pn and pn.lower() != "none":
+            pns.append((idx, pn))
+    probes_por_fix = {}
+    # Datos desde fila 3 (indice 2) = C3 en adelante
+    for row in filas[2:]:
+        if len(row) < 3 or not row[2]:
+            continue
+        fix_id = str(row[2]).strip()
+        lista = []
+        for idx, pn in pns:
+            if idx >= len(row):
+                continue
+            val = row[idx]
+            if val is None or str(val).strip() == "":
+                continue
+            try:
+                cant = int(float(val))
+            except:
+                continue
+            if cant > 0:
+                lista.append({"tipo": pn, "cantidad": cant})
+        if lista:
+            probes_por_fix[fix_id] = lista
+    return probes_por_fix
 
 @app.route("/import", methods=["POST"])
 @admin_required
@@ -509,25 +557,58 @@ def do_import():
         if f.filename.endswith(".xlsx"):
             import openpyxl
             wb = openpyxl.load_workbook(f)
-            ws = wb.active
-            for row in list(ws.values)[1:]:
-                if not row[0] or not row[1]:
-                    continue
-                probes = []
-                if len(row) > 5 and row[5]:
-                    for part in str(row[5]).split("|"):
-                        if "," in part:
-                            t, c = part.split(",", 1)
-                            probes.append({"tipo": t.strip(), "cantidad": int(c.strip())})
-                cur.execute("INSERT OR IGNORE INTO fixtures (autofile,fix_id,producto,activaciones,max_activaciones,set_probes,fecha_alta) VALUES (?,?,?,?,?,?,?)",
-                            (str(row[0]), str(row[1]), str(row[2] or ""), int(row[3] or 0), int(row[4] or VIDA_DEFAULT), json.dumps(probes), datetime.now().strftime("%Y-%m-%d %H:%M")))
-                count += 1
+            if "Fixtures_Lenovo" in wb.sheetnames:
+                # --- FORMATO LENOVO ---
+                probes_por_fix = leer_set_pines_lenovo(wb)
+                ws = wb["Fixtures_Lenovo"]
+                # Fila 1 encabezado, datos desde fila 2
+                # A=vacía, B=MP/NPI, C=No, D=Type, E=Fix Id, F=USI Id, G=Assembly, H=Asset, I=Counter
+                for row in list(ws.values)[1:]:
+                    if len(row) < 9 or not row[4] or not row[3]:
+                        continue
+                    tipo = str(row[3]).strip()
+                    if "Tester" in tipo:
+                        continue
+                    fix_id = str(row[4]).strip()
+                    autofile = str(row[5] or "").strip()
+                    assembly = str(row[6] or "").strip()
+                    producto = f"{tipo} - {assembly}".strip()
+                    try:
+                        activaciones = int(row[8] or 0)
+                    except:
+                        activaciones = 0
+                    probes = probes_por_fix.get(fix_id, [])
+                    cur.execute("INSERT OR REPLACE INTO fixtures (autofile,fix_id,producto,activaciones,max_activaciones,set_probes,fecha_alta,tipo,assembly) VALUES (?,?,?,?,?,?,?,?,?)",
+                                (autofile, fix_id, producto, activaciones, VIDA_DEFAULT, json.dumps(probes), datetime.now().strftime("%Y-%m-%d %H:%M"), tipo, assembly))
+                    count += 1
+            else:
+                # Formato plantilla normal
+                ws = wb.active
+                for row in list(ws.values)[1:]:
+                    if not row[0] or not row[1]:
+                        continue
+                    probes = []
+                    # Plantilla nueva: 0=Autofile,1=Fix ID,2=Type,3=Assembly,4=Producto,5=Activaciones,6=Max,7=Set_Probes
+                    tipo = str(row[2] or "") if len(row) > 2 else ""
+                    assembly = str(row[3] or "") if len(row) > 3 else ""
+                    producto = str(row[4] or "") if len(row) > 4 else f"{tipo} - {assembly}"
+                    activaciones = int(row[5] or 0) if len(row) > 5 else int(row[3] or 0)
+                    max_act = int(row[6] or VIDA_DEFAULT) if len(row) > 6 else VIDA_DEFAULT
+                    set_col = row[7] if len(row) > 7 else (row[5] if len(row) > 5 else "")
+                    if set_col and isinstance(set_col, str) and "|" in set_col:
+                        for part in str(set_col).split("|"):
+                            if "," in part:
+                                t, c = part.split(",", 1)
+                                probes.append({"tipo": t.strip(), "cantidad": int(c.strip())})
+                    cur.execute("INSERT OR REPLACE INTO fixtures (autofile,fix_id,producto,activaciones,max_activaciones,set_probes,fecha_alta,tipo,assembly) VALUES (?,?,?,?,?,?,?,?,?)",
+                                (str(row[0]), str(row[1]), producto, activaciones, max_act, json.dumps(probes), datetime.now().strftime("%Y-%m-%d %H:%M"), tipo, assembly))
+                    count += 1
         else:
             text = f.read().decode()
             reader = csv.DictReader(io.StringIO(text))
             for row in reader:
-                cur.execute("INSERT OR IGNORE INTO fixtures (autofile,fix_id,producto,activaciones,max_activaciones,set_probes,fecha_alta) VALUES (?,?,?,?,?,?,?)",
-                            (row["Autofile"], row["Fix ID"], row["Producto"], int(row.get("Activaciones") or 0), int(row.get("Max_Activaciones") or VIDA_DEFAULT), "[]", datetime.now().strftime("%Y-%m-%d %H:%M")))
+                cur.execute("INSERT OR REPLACE INTO fixtures (autofile,fix_id,producto,activaciones,max_activaciones,set_probes,fecha_alta,tipo,assembly) VALUES (?,?,?,?,?,?,?,?,?)",
+                            (row["Autofile"], row["Fix ID"], row.get("Producto", ""), int(row.get("Activaciones") or 0), int(row.get("Max_Activaciones") or VIDA_DEFAULT), "[]", datetime.now().strftime("%Y-%m-%d %H:%M"), row.get("Type",""), row.get("Assembly","")))
                 count += 1
         con.commit()
     except Exception as e:
@@ -535,6 +616,7 @@ def do_import():
     finally:
         con.close()
     return jsonify({"mensaje": f"Importados {count} fixtures"})
+
 @app.route("/api/fixtures/borrar_seleccionados", methods=["POST"])
 @admin_required
 def borrar_seleccionados():
