@@ -1,4 +1,5 @@
 # app.py - Control Fixtures ICT Keysight V5
+# CAMBIOS: 1) Encabezado con nombre del fixture 2) Respaldo automatico al modificar activaciones
 import sqlite3, csv, io, os, json
 from datetime import datetime
 from flask import Flask, request, jsonify, render_template_string, send_file, session
@@ -10,6 +11,10 @@ ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin123")
 
 DB = "ControlFixtures.db"
 VIDA_DEFAULT = 60000
+
+# --- NUEVO: Carpeta de respaldos automaticos ---
+CARPETA_RESPALDOS = "Respaldos"
+os.makedirs(CARPETA_RESPALDOS, exist_ok=True)
 
 def get_db():
     con = sqlite3.connect(DB)
@@ -59,6 +64,42 @@ def contar_pines(set_probes_json):
     except:
         return 0, []
 
+# --- NUEVO: Guarda un Excel de respaldo cada que cambian activaciones ---
+def guardar_respaldo(motivo="activaciones"):
+    """Genera Respaldos/ControlFixtures_YYYY-MM-DD_HHMMSS.xlsx con todo el listado + historial. Devuelve el nombre del archivo."""
+    try:
+        import openpyxl
+        con = get_db()
+        cur = con.cursor()
+        cur.execute("SELECT * FROM fixtures ORDER BY fix_id")
+        rows = cur.fetchall()
+        cur.execute("SELECT fix_id,cantidad,fecha,nota FROM historial ORDER BY id DESC LIMIT 200")
+        hist = cur.fetchall()
+        con.close()
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Fixtures"
+        ws.append([f"RESPALDO AUTOMATICO - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - Motivo: {motivo}"])
+        ws.append(["Autofile", "Fix ID", "Producto", "Activaciones", "Max_Activaciones", "Vida Restante %", "Estado", "Total Pines", "Set Probes"])
+        for r in rows:
+            est, rest = status(r["activaciones"], r["max_activaciones"])
+            total, probes = contar_pines(r["set_probes"])
+            txt = " | ".join([f"{p['tipo']}:{p['cantidad']}" for p in probes])
+            ws.append([r["autofile"], r["fix_id"], r["producto"], r["activaciones"], r["max_activaciones"], round(rest, 1), est, total, txt])
+        ws2 = wb.create_sheet("Historial")
+        ws2.append(["Fix ID", "Cantidad", "Fecha", "Nota"])
+        for h in hist:
+            ws2.append([h["fix_id"], h["cantidad"], h["fecha"], h["nota"]])
+
+        nombre = f"ControlFixtures_{datetime.now().strftime('%Y-%m-%d_%H%M%S')}.xlsx"
+        ruta = os.path.join(CARPETA_RESPALDOS, nombre)
+        wb.save(ruta)
+        return nombre
+    except Exception as e:
+        print(f"Error al guardar respaldo: {e}")
+        return None
+
 def admin_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
@@ -76,6 +117,11 @@ HTML = """
 <body>
 <div class="container-fluid p-3">
 <h3 class="fw-bold">🔧 Control Fixtures ICT Keysight <span class="badge bg-primary">V5</span> <span class="badge bg-success">En línea</span></h3>
+<!-- NUEVO: Encabezado con nombre del fixture seleccionado + ultimo respaldo -->
+<div class="alert alert-info py-2 mb-2 d-flex justify-content-between align-items-center flex-wrap gap-2">
+  <span id="fixtureHeader">📌 <b>Fixture seleccionado:</b> <span class="text-muted">Ninguno - haz clic en ✏️ para ver su nombre aquí</span></span>
+  <span><small>Último respaldo:</small> <span id="respaldoStatus" class="badge bg-secondary">Sin respaldo aún</span> <a id="btnUltimoRespaldo" href="/ultimo_respaldo" class="btn btn-sm btn-outline-primary" style="display:none">📥 Descargar último respaldo</a></span>
+</div>
 <div class="row g-2 my-2" id="kpis"></div>
 <div id="alertaBox"></div>
 <div class="card p-3 mb-3"><div class="row g-2">
@@ -92,10 +138,11 @@ HTML = """
 <button id="btnAdmin" class="btn btn-dark" onclick="loginAdmin()">🔐 Admin</button>
 <span id="adminStatus" class="badge bg-secondary">Modo: Operador</span>
 </div></div>
-<p class="text-muted small mt-2 mb-0">Operador puede: ver, descargar probes y sumar activaciones. Solo Admin puede: dar de alta, editar kit, importar y eliminar.</p>
+<p class="text-muted small mt-2 mb-0">Operador puede: ver, descargar probes y sumar activaciones. Solo Admin puede: dar de alta, editar kit, importar y eliminar. Cada cambio de activaciones guarda un respaldo automático en la carpeta Respaldos/.</p>
 </div>
 <div class="card p-3"><div class="table-responsive"><table class="table table-hover align-middle">
-<thead class="table-dark"><tr><th><input type="checkbox" id="checkTodos" onclick="toggleTodos(this.checked)"></th><th>Autofile</th>
+<!-- NUEVO: Encabezado completo con nombre del fixture -->
+<thead class="table-dark"><tr><th><input type="checkbox" id="checkTodos" onclick="toggleTodos(this.checked)"></th><th>Autofile</th><th>Fix ID</th><th>Producto</th><th>Activaciones</th><th>% Restante</th><th>Estado</th><th>Set Probes</th><th>Vida</th><th>Acción</th></tr></thead>
 <tbody id="tabla"></tbody></table></div></div>
 <div class="card p-3 mt-3"><h5>📋 Historial</h5><div id="historial" style="max-height:250px;overflow:auto"></div></div>
 </div>
@@ -109,13 +156,13 @@ HTML = """
 <label class="fw-bold mt-2">Set de Test Probes - Uno por linea: Tipo, Cantidad Ej: P50-B1, 120</label>
 <textarea id="f_probes" class="form-control" rows="4" placeholder="P50-B1, 120\\nP75-D2, 80\\nGKS-100, 45"></textarea>
 <button class="btn btn-success" onclick="alta()">Guardar</button></div></div></div></div>
-<div class="modal fade" id="modalEdit"><div class="modal-dialog modal-lg"><div class="modal-content"><div class="modal-header"><h5>Editar / Sumar Activaciones</h5><button class="btn-close" data-bs-dismiss="modal"></button></div>
+<div class="modal fade" id="modalEdit"><div class="modal-dialog modal-lg"><div class="modal-content"><div class="modal-header"><h5 id="editTitle">Editar / Sumar Activaciones</h5><button class="btn-close" data-bs-dismiss="modal"></button></div>
 <div class="modal-body d-grid gap-2">
 <input type="hidden" id="e_old_fix"><input id="e_autofile" class="form-control" placeholder="Autofile"><input id="e_fix" class="form-control" placeholder="Fix ID">
 <input id="e_prod" class="form-control" placeholder="Producto"><input id="e_act" type="number" class="form-control" placeholder="Activaciones"><input id="e_max" type="number" class="form-control" placeholder="Max">
 <div class="card p-2 bg-light"><b>Para todos (Operador y Admin): Sumar Activaciones</b>
 <input id="e_sumar" type="number" class="form-control mt-1" placeholder="➕ Sumar activaciones (ej. 150)"><input id="e_nota" class="form-control mt-1" placeholder="Nota (ej. Turno 1)">
-<button class="btn btn-warning mt-2" onclick="sumar()">🔄 Sumar Activaciones</button></div>
+<button class="btn btn-warning mt-2" onclick="sumar()">🔄 Sumar Activaciones</button><small class="text-muted">Al sumar, se guarda automáticamente un respaldo Excel en Respaldos/ y se descarga.</small></div>
 <div class="card p-2 border-danger admin-section"><b class="text-danger">Solo Admin: Editar Kit / Datos del Fixture</b>
 <label class="fw-bold mt-1">Set de Test Probes (Tipo, Cantidad por linea)</label>
 <textarea id="e_probes" class="form-control" rows="4"></textarea>
@@ -158,8 +205,9 @@ async function cargar(){
     <div class="col-6 col-md-3"><div class="card p-3 text-center bg-warning"><h6>🟠 Naranjas</h6><h3>${d.kpis.naranja}</h3></div></div>
     <div class="col-6 col-md-3"><div class="card p-3 text-center bg-danger text-white"><h6>🔴 Rojos</h6><h3>${d.kpis.rojo}</h3></div></div>`;
   document.getElementById('alertaBox').innerHTML = d.kpis.rojo>0 ? `<div class="alert alert-danger alerta fw-bold">⚠️ ALERTA: ${d.kpis.rojo} fixture(s) en ROJO: ${d.rojos.join(', ')}</div>` : `<div class="alert alert-success">✅ Sin alertas</div>`;
+  // NUEVO: Fila completa con Fix ID y Producto para que coincida con el encabezado
   document.getElementById('tabla').innerHTML = fixtures.map(f=>`
-<tr class="${f.estado.toLowerCase()}"><td><input type="checkbox" class="check-fix" value="${f.fix_id}"></td><td><b>${f.autofile}</b></td>
+<tr class="${f.estado.toLowerCase()}"><td><input type="checkbox" class="check-fix" value="${f.fix_id}"></td><td><b>${f.autofile}</b></td><td><b>${f.fix_id}</b></td><td>${f.producto}</td>
     <td>${f.activaciones} / ${f.max_activaciones}</td><td>${f.restante.toFixed(1)}%</td>
     <td><span class="badge ${f.estado=='VERDE'?'bg-success':f.estado=='NARANJA'?'bg-warning text-dark':'bg-danger'}">${f.estado}</span></td>
     <td><button class="btn btn-sm btn-info" onclick='verProbes("${f.fix_id}")'>📌 Ver Set (${f.total_pines} pines)</button></td>
@@ -167,6 +215,8 @@ async function cargar(){
     <td><button class="btn btn-sm btn-primary" onclick='editar(${JSON.stringify(f)})'>✏️</button></td></tr>`).join('');
   let h=await (await fetch('/api/historial')).json();
   document.getElementById('historial').innerHTML = h.map(x=>`<div class="border-bottom py-1"><small>${x.fecha} | <b>${x.fix_id}</b> | +${x.cantidad} | ${x.nota}</small></div>`).join('') || '<small>Sin historial</small>';
+  // NUEVO: Mostrar ultimo respaldo si existe
+  try{ let rb=await (await fetch('/api/ultimo_respaldo')).json(); if(rb.archivo){ document.getElementById('respaldoStatus').innerText=rb.archivo; document.getElementById('respaldoStatus').className='badge bg-success'; document.getElementById('btnUltimoRespaldo').style.display=''; } }catch(e){}
 }
 async function alta(){
   if(!isAdmin) return alert('Solo el Administrador puede dar de alta. Dale clic a 🔐 Admin');
@@ -175,6 +225,9 @@ async function alta(){
   let d=await r.json(); if(d.error) alert(d.error); else location.reload();
 }
 function editar(f){
+  // NUEVO: Encabezado con nombre del fixture
+  document.getElementById('editTitle').innerText = `Editar - ${f.fix_id} | ${f.producto} | ${f.autofile}`;
+  document.getElementById('fixtureHeader').innerHTML = `📌 <b>Fixture seleccionado:</b> <b>${f.fix_id}</b> | ${f.producto} | Autofile: <b>${f.autofile}</b> | Activaciones: <b>${f.activaciones} / ${f.max_activaciones}</b> | Estado: <b>${f.estado}</b>`;
   e_old_fix.value=f.fix_id; e_autofile.value=f.autofile; e_fix.value=f.fix_id; e_prod.value=f.producto; e_act.value=f.activaciones; e_max.value=f.max_activaciones; e_probes.value=probesToText(f.set_probes); e_sumar.value=''; e_nota.value='';
   new bootstrap.Modal(document.getElementById('modalEdit')).show();
 }
@@ -182,18 +235,25 @@ async function guardarEdicion(){
   if(!isAdmin) return alert('Solo Admin puede editar el Kit');
   let body={autofile:e_autofile.value, fix_id:e_fix.value, producto:e_prod.value, activaciones:parseInt(e_act.value), max_activaciones:parseInt(e_max.value), set_probes: parseProbesText(e_probes.value)};
   let r=await fetch('/api/fixtures/'+encodeURIComponent(e_old_fix.value),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  let d=await r.json(); if(d.error) alert(d.error); else location.reload();
+  let d=await r.json(); if(d.error) alert(d.error); else { if(d.respaldo) alert('✅ Respaldo guardado: '+d.respaldo); location.reload(); }
 }
 async function sumar(){
   let cant=parseInt(e_sumar.value||0); if(!cant) return alert('Pon cuantas activaciones sumas');
   let r=await fetch('/api/activar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fix_id:e_old_fix.value,cantidad:cant,nota:e_nota.value||'Actualizacion web'})});
   let d=await r.json(); if(d.alerta_rojo) alert('⚠️ ALERTA: Este fixture ya quedo en ROJO.');
+  // NUEVO: Descargar automaticamente el respaldo que acaba de guardarse
+  if(d.respaldo){
+    document.getElementById('respaldoStatus').innerText = d.respaldo;
+    let a=document.createElement('a'); a.href='/respaldo/'+encodeURIComponent(d.respaldo); a.download=d.respaldo; document.body.appendChild(a); a.click(); a.remove();
+  }
   location.reload();
 }
 async function eliminar(){ if(!isAdmin) return alert('Solo Admin puede eliminar'); if(!confirm('¿Eliminar '+e_old_fix.value+'?')) return; await fetch('/api/fixtures/'+encodeURIComponent(e_old_fix.value),{method:'DELETE'}); location.reload(); }
 function verProbes(fix_id){
   let f=fixtures.find(x=>x.fix_id==fix_id); if(!f) return; currentProbesFix=f;
   document.getElementById('probesTitle').innerText=`Set de Test Probes - ${f.fix_id} | ${f.producto} | Autofile: ${f.autofile}`;
+  // NUEVO: Tambien deja el nombre en el encabezado principal
+  document.getElementById('fixtureHeader').innerHTML = `📌 <b>Fixture seleccionado:</b> <b>${f.fix_id}</b> | ${f.producto} | Autofile: <b>${f.autofile}</b>`;
   let rows=(f.set_probes||[]).map(p=>`<tr><td>${p.tipo}</td><td><b>${p.cantidad}</b></td></tr>`).join('') || '<tr><td colspan=2>Sin probes capturados. El Admin debe cargarlos.</td></tr>';
   document.getElementById('probesBody').innerHTML=`<div class="alert alert-info"><b>Total de pines: ${f.total_pines}</b> | Total tipos: ${(f.set_probes||[]).length}</div><table class="table table-striped"><thead><tr><th>Tipo de Probe</th><th>Cantidad de Pines</th></tr></thead><tbody>${rows}</tbody></table>`;
   new bootstrap.Modal(document.getElementById('modalProbes')).show();
@@ -304,6 +364,11 @@ def api_edit(fix_id):
         d = request.json or {}
         cur.execute("UPDATE fixtures SET autofile=?,fix_id=?,producto=?,activaciones=?,max_activaciones=?,set_probes=? WHERE fix_id=?",
                     (d["autofile"], d["fix_id"], d["producto"], d["activaciones"], d["max_activaciones"], json.dumps(d.get("set_probes", [])), fix_id))
+        con.commit()
+        con.close()
+        # NUEVO: Si se edito activaciones, guardar respaldo
+        respaldo = guardar_respaldo(motivo=f"Edicion activaciones {fix_id}")
+        return jsonify({"ok": True, "respaldo": respaldo})
     else:
         cur.execute("DELETE FROM fixtures WHERE fix_id=?", (fix_id,))
     con.commit()
@@ -324,7 +389,33 @@ def api_activar():
     con.commit()
     con.close()
     est, _ = status(row["activaciones"], row["max_activaciones"]) if row else ("", 0)
-    return jsonify({"ok": True, "alerta_rojo": est == "ROJO"})
+    # NUEVO: Guardar documento cada que se modifican activaciones
+    respaldo = guardar_respaldo(motivo=f"Sumar {cant} a {fix_id}")
+    return jsonify({"ok": True, "alerta_rojo": est == "ROJO", "respaldo": respaldo})
+
+# --- NUEVO: Rutas para descargar respaldos ---
+@app.route("/api/ultimo_respaldo")
+def ultimo_respaldo_info():
+    archivos = sorted([f for f in os.listdir(CARPETA_RESPALDOS) if f.endswith(".xlsx")])
+    if not archivos:
+        return jsonify({"archivo": None})
+    return jsonify({"archivo": archivos[-1]})
+
+@app.route("/respaldo/<nombre>")
+def descargar_respaldo(nombre):
+    # Evita path traversal
+    nombre = os.path.basename(nombre)
+    ruta = os.path.join(CARPETA_RESPALDOS, nombre)
+    if not os.path.exists(ruta):
+        return "Respaldo no encontrado", 404
+    return send_file(ruta, as_attachment=True, download_name=nombre)
+
+@app.route("/ultimo_respaldo")
+def ultimo_respaldo():
+    archivos = sorted([f for f in os.listdir(CARPETA_RESPALDOS) if f.endswith(".xlsx")])
+    if not archivos:
+        return "Aun no hay respaldos", 404
+    return send_file(os.path.join(CARPETA_RESPALDOS, archivos[-1]), as_attachment=True, download_name=archivos[-1])
 
 @app.route("/api/historial")
 def api_hist():
