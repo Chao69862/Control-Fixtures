@@ -1,7 +1,5 @@
 # app.py - Control Fixtures ICT Keysight V5 - MODIFICADO
-# CAMBIOS: Ventana principal muestra Fix ID, Type, Assembly, Counter, Test Probe Set
-# Test Probe Set = valores de Set de Pines, columnas D en adelante (PNs) para cada Fix ID de C3 en adelante
-# Import directo de LENOVO_2026_FIXTURE.xlsx (Fixtures_Lenovo + Set de Pines)
+# CAMBIOS: 1) Sin columna Autofile en pantalla principal 2) Test Probe Set solo con boton Ver Set 3) Boton Salvar Cambios para Admin y Operador
 import sqlite3, csv, io, os, json
 from datetime import datetime
 from flask import Flask, request, jsonify, render_template_string, send_file, session
@@ -33,7 +31,6 @@ def init_db():
         max_activaciones INTEGER DEFAULT 60000,
         set_probes TEXT DEFAULT '[]',
         fecha_alta TEXT)""")
-    # NUEVO: Agrega Type y Assembly si la DB ya existia
     for col in ["tipo TEXT DEFAULT ''", "assembly TEXT DEFAULT ''"]:
         try:
             cur.execute(f"ALTER TABLE fixtures ADD COLUMN {col}")
@@ -89,7 +86,6 @@ def guardar_respaldo(motivo="activaciones"):
             est, rest = status(r["activaciones"], r["max_activaciones"])
             total, probes = contar_pines(r["set_probes"])
             txt = " | ".join([f"{p['tipo']}:{p['cantidad']}" for p in probes])
-            # NUEVO: Type y Assembly en respaldo
             tipo = r["tipo"] if "tipo" in r.keys() else ""
             assembly = r["assembly"] if "assembly" in r.keys() else ""
             ws.append([r["autofile"], r["fix_id"], tipo, assembly, r["producto"], r["activaciones"], r["max_activaciones"], round(rest, 1), est, total, txt])
@@ -118,7 +114,7 @@ HTML = """
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Control Fixtures ICT Keysight - V5</title>
 <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-<style>body{background:#f2f4f7} .verde{background:#d4edda} .naranja{background:#ffe8b3} .rojo{background:#f8d7da} .progress{height:10px} .alerta{animation: blink 1s infinite} @keyframes blink{50%{opacity:.5}} .probes-cell{max-width:320px;font-size:12px;white-space:normal} .probes-cell small{display:block}</style></head>
+<style>body{background:#f2f4f7} .verde{background:#d4edda} .naranja{background:#ffe8b3} .rojo{background:#f8d7da} .progress{height:10px} .alerta{animation: blink 1s infinite} @keyframes blink{50%{opacity:.5}} .probes-cell{max-width:220px;font-size:12px;white-space:normal}</style></head>
 <body>
 <div class="container-fluid p-3">
 <h3 class="fw-bold">🔧 Control Fixtures ICT Keysight <span class="badge bg-primary">V5</span> <span class="badge bg-success">En línea</span></h3>
@@ -129,9 +125,11 @@ HTML = """
 <div class="row g-2 my-2" id="kpis"></div>
 <div id="alertaBox"></div>
 <div class="card p-3 mb-3"><div class="row g-2">
-<div class="col-md-3"><input id="buscar" class="form-control" placeholder="🔍 Buscar Autofile, Fix ID, Type, Assembly..." oninput="cargar()"></div>
+<div class="col-md-3"><input id="buscar" class="form-control" placeholder="🔍 Buscar Fix ID, Type, Assembly..." oninput="cargar()"></div>
 <div class="col-md-9 d-flex gap-2 flex-wrap align-items-center">
 <button class="btn btn-success admin-only" data-bs-toggle="modal" data-bs-target="#modalAlta">➕ Alta Fixture</button>
+<!-- NUEVO: Salvar Cambios para AMBOS usuarios, sin clase admin-only -->
+<button class="btn btn-primary" onclick="salvarCambios()">💾 Salvar Cambios</button>
 <button class="btn btn-outline-primary admin-only" onclick="document.getElementById('fileImport').click()">📥 Importar Excel/CSV</button>
 <input type="file" id="fileImport" hidden accept=".xlsx,.csv" onchange="importar(this)">
 <a href="/export" class="btn btn-outline-secondary">📤 Exportar</a>
@@ -142,11 +140,11 @@ HTML = """
 <button id="btnAdmin" class="btn btn-dark" onclick="loginAdmin()">🔐 Admin</button>
 <span id="adminStatus" class="badge bg-secondary">Modo: Operador</span>
 </div></div>
-<p class="text-muted small mt-2 mb-0">Operador puede: ver, descargar probes y sumar activaciones. Solo Admin puede: dar de alta, editar kit, importar y eliminar. Cada cambio de activaciones guarda un respaldo automático en Respaldos/.</p>
+<p class="text-muted small mt-2 mb-0">Operador puede: ver, descargar probes, sumar activaciones y salvar cambios. Solo Admin puede: dar de alta, editar kit, importar y eliminar. Cada cambio de activaciones guarda un respaldo automático en Respaldos/.</p>
 </div>
 <div class="card p-3"><div class="table-responsive"><table class="table table-hover align-middle">
-<!-- NUEVO: Ventana principal con Fix ID, Type, Assembly, Counter, Test Probe Set -->
-<thead class="table-dark"><tr><th><input type="checkbox" id="checkTodos" onclick="toggleTodos(this.checked)"></th><th>Autofile</th><th>Fix ID</th><th>Type</th><th>Assembly</th><th>Counter</th><th>% Restante</th><th>Estado</th><th>Test Probe Set (PNs D en adelante)</th><th>Vida</th><th>Acción</th></tr></thead>
+<!-- NUEVO: Sin Autofile en pantalla principal -->
+<thead class="table-dark"><tr><th><input type="checkbox" id="checkTodos" onclick="toggleTodos(this.checked)"></th><th>Fix ID</th><th>Type</th><th>Assembly</th><th>Counter</th><th>% Restante</th><th>Estado</th><th>Test Probe Set</th><th>Vida</th><th>Acción</th></tr></thead>
 <tbody id="tabla"></tbody></table></div></div>
 <div class="card p-3 mt-3"><h5>📋 Historial</h5><div id="historial" style="max-height:250px;overflow:auto"></div></div>
 </div>
@@ -175,6 +173,8 @@ HTML = """
 <textarea id="e_probes" class="form-control" rows="4"></textarea>
 <div class="d-flex gap-2 mt-2"><button class="btn btn-primary flex-fill" onclick="guardarEdicion()">💾 Guardar Edición del Kit</button>
 <button class="btn btn-danger" onclick="eliminar()">🗑️ Eliminar Fixture</button></div></div>
+<!-- NUEVO: Salvar Cambios tambien dentro del modal, para ambos usuarios -->
+<div class="d-grid"><button class="btn btn-success" onclick="salvarCambios()">💾 Salvar Cambios</button><small class="text-muted text-center">Guarda todo el listado actual en Excel, en Respaldos/ y lo descarga.</small></div>
 </div></div></div></div>
 <div class="modal fade" id="modalProbes"><div class="modal-dialog modal-lg"><div class="modal-content"><div class="modal-header"><h5 id="probesTitle">Set de Test Probes</h5><button class="btn-close" data-bs-dismiss="modal"></button></div>
 <div class="modal-body"><div id="probesBody"></div><div class="d-flex gap-2 mt-3"><button class="btn btn-outline-primary" onclick="descargarProbes()">📥 Descargar Archivo Probes CSV</button><button class="btn btn-secondary" onclick="copiarProbes()">📋 Copiar</button></div></div></div></div>
@@ -187,11 +187,6 @@ function parseProbesText(text){
   }).filter(p=>p.tipo);
 }
 function probesToText(probes){ return (probes||[]).map(p=>p.tipo+', '+p.cantidad).join('\\n'); }
-// NUEVO: Formato corto para la celda Test Probe Set en ventana principal
-function probesToCell(probes){
-  if(!probes || !probes.length) return '<span class="text-muted">Sin probes</span>';
-  return probes.map(p=>`<small><b>${p.tipo}</b>: ${p.cantidad}</small>`).join('');
-}
 async function checkAdmin(){
   let r = await fetch('/api/me'); let d = await r.json(); isAdmin = d.is_admin;
   document.getElementById('adminStatus').innerText = isAdmin ? 'Modo: ADMINISTRADOR ✅' : 'Modo: Operador';
@@ -208,6 +203,18 @@ async function loginAdmin(){
   let d = await r.json();
   if(d.ok){ alert('Bienvenido Administrador'); checkAdmin(); } else alert('Contraseña incorrecta');
 }
+// NUEVO: Salvar Cambios - para Admin y Operador, sin login de Admin
+async function salvarCambios(){
+  let r = await fetch('/guardar_cambios', {method:'POST'});
+  let d = await r.json();
+  if(d.error){ alert(d.error); return; }
+  document.getElementById('respaldoStatus').innerText = d.respaldo;
+  document.getElementById('respaldoStatus').className = 'badge bg-success';
+  document.getElementById('btnUltimoRespaldo').style.display = '';
+  // Descarga el Excel que acaba de guardarse
+  let a = document.createElement('a'); a.href = '/respaldo/' + encodeURIComponent(d.respaldo); a.download = d.respaldo; document.body.appendChild(a); a.click(); a.remove();
+  alert('✅ Cambios salvados en Excel: ' + d.respaldo + '\\nGuardado en carpeta Respaldos/');
+}
 async function cargar(){
   let q=document.getElementById('buscar').value;
   let r=await fetch('/api/fixtures?q='+encodeURIComponent(q)); let d=await r.json(); fixtures=d.fixtures;
@@ -217,12 +224,12 @@ async function cargar(){
     <div class="col-6 col-md-3"><div class="card p-3 text-center bg-warning"><h6>🟠 Naranjas</h6><h3>${d.kpis.naranja}</h3></div></div>
     <div class="col-6 col-md-3"><div class="card p-3 text-center bg-danger text-white"><h6>🔴 Rojos</h6><h3>${d.kpis.rojo}</h3></div></div>`;
   document.getElementById('alertaBox').innerHTML = d.kpis.rojo>0 ? `<div class="alert alert-danger alerta fw-bold">⚠️ ALERTA: ${d.kpis.rojo} fixture(s) en ROJO: ${d.rojos.join(', ')}</div>` : `<div class="alert alert-success">✅ Sin alertas</div>`;
-  // NUEVO: Fila principal con Fix ID, Type, Assembly, Counter, Test Probe Set
+  // NUEVO: Sin Autofile, y Test Probe Set SOLO con boton Ver Set, sin lista en la tabla
   document.getElementById('tabla').innerHTML = fixtures.map(f=>`
-<tr class="${f.estado.toLowerCase()}"><td><input type="checkbox" class="check-fix" value="${f.fix_id}"></td><td><b>${f.autofile}</b></td><td><b>${f.fix_id}</b></td><td>${f.tipo||''}</td><td>${f.assembly||''}</td>
+<tr class="${f.estado.toLowerCase()}"><td><input type="checkbox" class="check-fix" value="${f.fix_id}"></td><td><b>${f.fix_id}</b></td><td>${f.tipo||''}</td><td>${f.assembly||''}</td>
     <td><b>${f.activaciones}</b> / ${f.max_activaciones}</td><td>${f.restante.toFixed(1)}%</td>
     <td><span class="badge ${f.estado=='VERDE'?'bg-success':f.estado=='NARANJA'?'bg-warning text-dark':'bg-danger'}">${f.estado}</span></td>
-    <td class="probes-cell"><button class="btn btn-sm btn-info mb-1" onclick='verProbes("${f.fix_id}")'>📌 Ver Set (${f.total_pines} pines)</button><br>${probesToCell(f.set_probes)}</td>
+    <td class="probes-cell"><button class="btn btn-sm btn-info" onclick='verProbes("${f.fix_id}")'>📌 Ver Set de Pines (${f.total_pines} pines)</button></td>
     <td><div class="progress"><div class="progress-bar ${f.estado=='VERDE'?'bg-success':f.estado=='NARANJA'?'bg-warning':'bg-danger'}" style="width:${f.restante}%"></div></div><small>${f.restante.toFixed(0)}% restante</small></td>
     <td><button class="btn btn-sm btn-primary" onclick='editar(${JSON.stringify(f)})'>✏️</button></td></tr>`).join('');
   let h=await (await fetch('/api/historial')).json();
@@ -342,7 +349,6 @@ def api_fixtures():
         else:
             rojo += 1
             rojos.append(r["fix_id"])
-        # NUEVO: Devuelve tipo y assembly separados
         out.append({"autofile": r["autofile"], "fix_id": r["fix_id"], "tipo": r["tipo"] if "tipo" in r.keys() else "", "assembly": r["assembly"] if "assembly" in r.keys() else "", "producto": r["producto"], "activaciones": r["activaciones"], "max_activaciones": r["max_activaciones"], "estado": est, "restante": rest, "set_probes": probes, "total_pines": total_pines})
     return jsonify({"fixtures": out, "kpis": {"total": len(out), "verde": verde, "naranja": naranja, "rojo": rojo}, "rojos": rojos})
 
@@ -399,6 +405,14 @@ def api_activar():
     est, _ = status(row["activaciones"], row["max_activaciones"]) if row else ("", 0)
     respaldo = guardar_respaldo(motivo=f"Sumar {cant} a {fix_id}")
     return jsonify({"ok": True, "alerta_rojo": est == "ROJO", "respaldo": respaldo})
+
+# --- NUEVO: Salvar Cambios - SIN admin_required, para Admin y Operador ---
+@app.route("/guardar_cambios", methods=["POST"])
+def guardar_cambios():
+    respaldo = guardar_respaldo(motivo="Salvar Cambios manual - Admin/Operador")
+    if not respaldo:
+        return jsonify({"error": "No se pudo guardar el respaldo"}), 500
+    return jsonify({"ok": True, "respaldo": respaldo})
 
 @app.route("/api/ultimo_respaldo")
 def ultimo_respaldo_info():
@@ -505,16 +519,13 @@ def export():
     except Exception as e:
         return str(e), 500
 
-# --- NUEVO: Import LENOVO - Lee Fix ID de C3 en adelante y PNs de D2 en adelante ---
 def leer_set_pines_lenovo(wb):
-    """Hoja Set de Pines: A=Type, B=Assembly, C=Fix Id, D en adelante=PNs. Devuelve {FixId: [{tipo:PN, cantidad:valor}]}"""
     if "Set de Pines" not in wb.sheetnames:
         return {}
     ws = wb["Set de Pines"]
     filas = list(ws.values)
     if len(filas) < 3:
         return {}
-    # Fila 2 (indice 1) = encabezados, D en adelante = PNs
     headers = filas[1]
     pns = []
     for idx in range(3, len(headers)):
@@ -522,7 +533,6 @@ def leer_set_pines_lenovo(wb):
         if pn and pn.lower() != "none":
             pns.append((idx, pn))
     probes_por_fix = {}
-    # Datos desde fila 3 (indice 2) = C3 en adelante
     for row in filas[2:]:
         if len(row) < 3 or not row[2]:
             continue
@@ -558,11 +568,8 @@ def do_import():
             import openpyxl
             wb = openpyxl.load_workbook(f)
             if "Fixtures_Lenovo" in wb.sheetnames:
-                # --- FORMATO LENOVO ---
                 probes_por_fix = leer_set_pines_lenovo(wb)
                 ws = wb["Fixtures_Lenovo"]
-                # Fila 1 encabezado, datos desde fila 2
-                # A=vacía, B=MP/NPI, C=No, D=Type, E=Fix Id, F=USI Id, G=Assembly, H=Asset, I=Counter
                 for row in list(ws.values)[1:]:
                     if len(row) < 9 or not row[4] or not row[3]:
                         continue
@@ -582,19 +589,17 @@ def do_import():
                                 (autofile, fix_id, producto, activaciones, VIDA_DEFAULT, json.dumps(probes), datetime.now().strftime("%Y-%m-%d %H:%M"), tipo, assembly))
                     count += 1
             else:
-                # Formato plantilla normal
                 ws = wb.active
                 for row in list(ws.values)[1:]:
                     if not row[0] or not row[1]:
                         continue
                     probes = []
-                    # Plantilla nueva: 0=Autofile,1=Fix ID,2=Type,3=Assembly,4=Producto,5=Activaciones,6=Max,7=Set_Probes
                     tipo = str(row[2] or "") if len(row) > 2 else ""
                     assembly = str(row[3] or "") if len(row) > 3 else ""
                     producto = str(row[4] or "") if len(row) > 4 else f"{tipo} - {assembly}"
                     activaciones = int(row[5] or 0) if len(row) > 5 else int(row[3] or 0)
                     max_act = int(row[6] or VIDA_DEFAULT) if len(row) > 6 else VIDA_DEFAULT
-                    set_col = row[7] if len(row) > 7 else (row[5] if len(row) > 5 else "")
+                    set_col = row[7] if len(row) > 7 else ""
                     if set_col and isinstance(set_col, str) and "|" in set_col:
                         for part in str(set_col).split("|"):
                             if "," in part:
