@@ -1,5 +1,7 @@
-# app.py - Control Fixtures ICT Keysight V5 - MODIFICADO
-# CAMBIOS: 1) Sin columna Autofile en pantalla principal 2) Test Probe Set solo con boton Ver Set 3) Boton Salvar Cambios para Admin y Operador
+# app.py - Control Fixtures ICT Keysight V5
+# CORRECCIONES: 1) Todos juntos, 75 fixtures, sin filtrar Tester 2) Sin /30 en KPI
+# Ventana principal: Fix ID | Type | Assembly | Counter | Test Probe Set (solo con boton Ver Set)
+# Salvar Cambios para Admin y Operador
 import sqlite3, csv, io, os, json
 from datetime import datetime
 from flask import Flask, request, jsonify, render_template_string, send_file, session
@@ -128,7 +130,6 @@ HTML = """
 <div class="col-md-3"><input id="buscar" class="form-control" placeholder="🔍 Buscar Fix ID, Type, Assembly..." oninput="cargar()"></div>
 <div class="col-md-9 d-flex gap-2 flex-wrap align-items-center">
 <button class="btn btn-success admin-only" data-bs-toggle="modal" data-bs-target="#modalAlta">➕ Alta Fixture</button>
-<!-- NUEVO: Salvar Cambios para AMBOS usuarios, sin clase admin-only -->
 <button class="btn btn-primary" onclick="salvarCambios()">💾 Salvar Cambios</button>
 <button class="btn btn-outline-primary admin-only" onclick="document.getElementById('fileImport').click()">📥 Importar Excel/CSV</button>
 <input type="file" id="fileImport" hidden accept=".xlsx,.csv" onchange="importar(this)">
@@ -143,7 +144,6 @@ HTML = """
 <p class="text-muted small mt-2 mb-0">Operador puede: ver, descargar probes, sumar activaciones y salvar cambios. Solo Admin puede: dar de alta, editar kit, importar y eliminar. Cada cambio de activaciones guarda un respaldo automático en Respaldos/.</p>
 </div>
 <div class="card p-3"><div class="table-responsive"><table class="table table-hover align-middle">
-<!-- NUEVO: Sin Autofile en pantalla principal -->
 <thead class="table-dark"><tr><th><input type="checkbox" id="checkTodos" onclick="toggleTodos(this.checked)"></th><th>Fix ID</th><th>Type</th><th>Assembly</th><th>Counter</th><th>% Restante</th><th>Estado</th><th>Test Probe Set</th><th>Vida</th><th>Acción</th></tr></thead>
 <tbody id="tabla"></tbody></table></div></div>
 <div class="card p-3 mt-3"><h5>📋 Historial</h5><div id="historial" style="max-height:250px;overflow:auto"></div></div>
@@ -173,7 +173,6 @@ HTML = """
 <textarea id="e_probes" class="form-control" rows="4"></textarea>
 <div class="d-flex gap-2 mt-2"><button class="btn btn-primary flex-fill" onclick="guardarEdicion()">💾 Guardar Edición del Kit</button>
 <button class="btn btn-danger" onclick="eliminar()">🗑️ Eliminar Fixture</button></div></div>
-<!-- NUEVO: Salvar Cambios tambien dentro del modal, para ambos usuarios -->
 <div class="d-grid"><button class="btn btn-success" onclick="salvarCambios()">💾 Salvar Cambios</button><small class="text-muted text-center">Guarda todo el listado actual en Excel, en Respaldos/ y lo descarga.</small></div>
 </div></div></div></div>
 <div class="modal fade" id="modalProbes"><div class="modal-dialog modal-lg"><div class="modal-content"><div class="modal-header"><h5 id="probesTitle">Set de Test Probes</h5><button class="btn-close" data-bs-dismiss="modal"></button></div>
@@ -203,7 +202,6 @@ async function loginAdmin(){
   let d = await r.json();
   if(d.ok){ alert('Bienvenido Administrador'); checkAdmin(); } else alert('Contraseña incorrecta');
 }
-// NUEVO: Salvar Cambios - para Admin y Operador, sin login de Admin
 async function salvarCambios(){
   let r = await fetch('/guardar_cambios', {method:'POST'});
   let d = await r.json();
@@ -211,20 +209,19 @@ async function salvarCambios(){
   document.getElementById('respaldoStatus').innerText = d.respaldo;
   document.getElementById('respaldoStatus').className = 'badge bg-success';
   document.getElementById('btnUltimoRespaldo').style.display = '';
-  // Descarga el Excel que acaba de guardarse
   let a = document.createElement('a'); a.href = '/respaldo/' + encodeURIComponent(d.respaldo); a.download = d.respaldo; document.body.appendChild(a); a.click(); a.remove();
   alert('✅ Cambios salvados en Excel: ' + d.respaldo + '\\nGuardado en carpeta Respaldos/');
 }
 async function cargar(){
   let q=document.getElementById('buscar').value;
   let r=await fetch('/api/fixtures?q='+encodeURIComponent(q)); let d=await r.json(); fixtures=d.fixtures;
+  // CORREGIDO: Sin /30, solo el total real
   document.getElementById('kpis').innerHTML=`
-    <div class="col-6 col-md-3"><div class="card p-3 text-center"><h6>Total</h6><h3>${d.kpis.total} / 30</h3></div></div>
+    <div class="col-6 col-md-3"><div class="card p-3 text-center"><h6>Total Fixtures</h6><h3>${d.kpis.total}</h3></div></div>
     <div class="col-6 col-md-3"><div class="card p-3 text-center bg-success text-white"><h6>🟢 Verdes</h6><h3>${d.kpis.verde}</h3></div></div>
     <div class="col-6 col-md-3"><div class="card p-3 text-center bg-warning"><h6>🟠 Naranjas</h6><h3>${d.kpis.naranja}</h3></div></div>
     <div class="col-6 col-md-3"><div class="card p-3 text-center bg-danger text-white"><h6>🔴 Rojos</h6><h3>${d.kpis.rojo}</h3></div></div>`;
   document.getElementById('alertaBox').innerHTML = d.kpis.rojo>0 ? `<div class="alert alert-danger alerta fw-bold">⚠️ ALERTA: ${d.kpis.rojo} fixture(s) en ROJO: ${d.rojos.join(', ')}</div>` : `<div class="alert alert-success">✅ Sin alertas</div>`;
-  // NUEVO: Sin Autofile, y Test Probe Set SOLO con boton Ver Set, sin lista en la tabla
   document.getElementById('tabla').innerHTML = fixtures.map(f=>`
 <tr class="${f.estado.toLowerCase()}"><td><input type="checkbox" class="check-fix" value="${f.fix_id}"></td><td><b>${f.fix_id}</b></td><td>${f.tipo||''}</td><td>${f.assembly||''}</td>
     <td><b>${f.activaciones}</b> / ${f.max_activaciones}</td><td>${f.restante.toFixed(1)}%</td>
@@ -406,7 +403,6 @@ def api_activar():
     respaldo = guardar_respaldo(motivo=f"Sumar {cant} a {fix_id}")
     return jsonify({"ok": True, "alerta_rojo": est == "ROJO", "respaldo": respaldo})
 
-# --- NUEVO: Salvar Cambios - SIN admin_required, para Admin y Operador ---
 @app.route("/guardar_cambios", methods=["POST"])
 def guardar_cambios():
     respaldo = guardar_respaldo(motivo="Salvar Cambios manual - Admin/Operador")
@@ -570,12 +566,12 @@ def do_import():
             if "Fixtures_Lenovo" in wb.sheetnames:
                 probes_por_fix = leer_set_pines_lenovo(wb)
                 ws = wb["Fixtures_Lenovo"]
+                # CORREGIDO: Todos juntos, sin filtrar Tester. Todos tienen Fix ID, todos son fixtures.
                 for row in list(ws.values)[1:]:
                     if len(row) < 9 or not row[4] or not row[3]:
                         continue
                     tipo = str(row[3]).strip()
-                    if "Tester" in tipo:
-                        continue
+                    # YA NO SE BRINCA Tester
                     fix_id = str(row[4]).strip()
                     autofile = str(row[5] or "").strip()
                     assembly = str(row[6] or "").strip()
