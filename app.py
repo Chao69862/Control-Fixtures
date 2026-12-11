@@ -1,7 +1,5 @@
-# app.py - Control Fixtures ICT Keysight V5
-# CORRECCIONES: 1) Todos juntos, 75 fixtures, sin filtrar Tester 2) Sin /30 en KPI
-# Ventana principal: Fix ID | Type | Assembly | Counter | Test Probe Set (solo con boton Ver Set)
-# Salvar Cambios para Admin y Operador
+# app.py - Control Fixtures ICT Keysight V5 - LISTO PARA RENDER
+# Cambios para nube: Puerto de Render, disco persistente /data, gunicorn, sin depender de wifi
 import sqlite3, csv, io, os, json
 from datetime import datetime
 from flask import Flask, request, jsonify, render_template_string, send_file, session
@@ -11,10 +9,17 @@ app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "fixtures-secret-123")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin123")
 
-DB = "ControlFixtures.db"
-VIDA_DEFAULT = 60000
-CARPETA_RESPALDOS = "Respaldos"
+# --- RENDER: Si hay disco persistente /data, guarda ahi. Si no, al lado del app.py ---
+# En Render pon Disk Mount Path = /data
+if os.path.exists("/data"):
+    BASE_DIR = "/data"
+else:
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+DB = os.path.join(BASE_DIR, "ControlFixtures.db")
+CARPETA_RESPALDOS = os.path.join(BASE_DIR, "Respaldos")
 os.makedirs(CARPETA_RESPALDOS, exist_ok=True)
+VIDA_DEFAULT = 60000
 
 def get_db():
     con = sqlite3.connect(DB)
@@ -119,7 +124,7 @@ HTML = """
 <style>body{background:#f2f4f7} .verde{background:#d4edda} .naranja{background:#ffe8b3} .rojo{background:#f8d7da} .progress{height:10px} .alerta{animation: blink 1s infinite} @keyframes blink{50%{opacity:.5}} .probes-cell{max-width:220px;font-size:12px;white-space:normal}</style></head>
 <body>
 <div class="container-fluid p-3">
-<h3 class="fw-bold">🔧 Control Fixtures ICT Keysight <span class="badge bg-primary">V5</span> <span class="badge bg-success">En línea</span></h3>
+<h3 class="fw-bold">🔧 Control Fixtures ICT Keysight <span class="badge bg-primary">V5</span> <span class="badge bg-success">En la nube ☁️</span></h3>
 <div class="alert alert-info py-2 mb-2 d-flex justify-content-between align-items-center flex-wrap gap-2">
   <span id="fixtureHeader">📌 <b>Fixture seleccionado:</b> <span class="text-muted">Ninguno - haz clic en ✏️ para ver su nombre aquí</span></span>
   <span><small>Último respaldo:</small> <span id="respaldoStatus" class="badge bg-secondary">Sin respaldo aún</span> <a id="btnUltimoRespaldo" href="/ultimo_respaldo" class="btn btn-sm btn-outline-primary" style="display:none">📥 Descargar último respaldo</a></span>
@@ -141,7 +146,7 @@ HTML = """
 <button id="btnAdmin" class="btn btn-dark" onclick="loginAdmin()">🔐 Admin</button>
 <span id="adminStatus" class="badge bg-secondary">Modo: Operador</span>
 </div></div>
-<p class="text-muted small mt-2 mb-0">Operador puede: ver, descargar probes, sumar activaciones y salvar cambios. Solo Admin puede: dar de alta, editar kit, importar y eliminar. Cada cambio de activaciones guarda un respaldo automático en Respaldos/.</p>
+<p class="text-muted small mt-2 mb-0">En la nube: todos ven lo mismo desde cualquier wifi. Operador puede: ver, descargar probes, sumar activaciones y salvar cambios. Solo Admin puede: dar de alta, editar kit, importar y eliminar.</p>
 </div>
 <div class="card p-3"><div class="table-responsive"><table class="table table-hover align-middle">
 <thead class="table-dark"><tr><th><input type="checkbox" id="checkTodos" onclick="toggleTodos(this.checked)"></th><th>Fix ID</th><th>Type</th><th>Assembly</th><th>Counter</th><th>% Restante</th><th>Estado</th><th>Test Probe Set</th><th>Vida</th><th>Acción</th></tr></thead>
@@ -173,7 +178,7 @@ HTML = """
 <textarea id="e_probes" class="form-control" rows="4"></textarea>
 <div class="d-flex gap-2 mt-2"><button class="btn btn-primary flex-fill" onclick="guardarEdicion()">💾 Guardar Edición del Kit</button>
 <button class="btn btn-danger" onclick="eliminar()">🗑️ Eliminar Fixture</button></div></div>
-<div class="d-grid"><button class="btn btn-success" onclick="salvarCambios()">💾 Salvar Cambios</button><small class="text-muted text-center">Guarda todo el listado actual en Excel, en Respaldos/ y lo descarga.</small></div>
+<div class="d-grid"><button class="btn btn-success" onclick="salvarCambios()">💾 Salvar Cambios</button></div>
 </div></div></div></div>
 <div class="modal fade" id="modalProbes"><div class="modal-dialog modal-lg"><div class="modal-content"><div class="modal-header"><h5 id="probesTitle">Set de Test Probes</h5><button class="btn-close" data-bs-dismiss="modal"></button></div>
 <div class="modal-body"><div id="probesBody"></div><div class="d-flex gap-2 mt-3"><button class="btn btn-outline-primary" onclick="descargarProbes()">📥 Descargar Archivo Probes CSV</button><button class="btn btn-secondary" onclick="copiarProbes()">📋 Copiar</button></div></div></div></div>
@@ -210,12 +215,11 @@ async function salvarCambios(){
   document.getElementById('respaldoStatus').className = 'badge bg-success';
   document.getElementById('btnUltimoRespaldo').style.display = '';
   let a = document.createElement('a'); a.href = '/respaldo/' + encodeURIComponent(d.respaldo); a.download = d.respaldo; document.body.appendChild(a); a.click(); a.remove();
-  alert('✅ Cambios salvados en Excel: ' + d.respaldo + '\\nGuardado en carpeta Respaldos/');
+  alert('✅ Cambios salvados en Excel: ' + d.respaldo);
 }
 async function cargar(){
   let q=document.getElementById('buscar').value;
   let r=await fetch('/api/fixtures?q='+encodeURIComponent(q)); let d=await r.json(); fixtures=d.fixtures;
-  // CORREGIDO: Sin /30, solo el total real
   document.getElementById('kpis').innerHTML=`
     <div class="col-6 col-md-3"><div class="card p-3 text-center"><h6>Total Fixtures</h6><h3>${d.kpis.total}</h3></div></div>
     <div class="col-6 col-md-3"><div class="card p-3 text-center bg-success text-white"><h6>🟢 Verdes</h6><h3>${d.kpis.verde}</h3></div></div>
@@ -303,6 +307,10 @@ cargar(); checkAdmin(); setInterval(cargar, 60000);
 @app.route("/")
 def index():
     return render_template_string(HTML)
+
+@app.route("/health")
+def health():
+    return jsonify({"ok": True, "db": DB})
 
 @app.route("/api/me")
 def me():
@@ -566,12 +574,10 @@ def do_import():
             if "Fixtures_Lenovo" in wb.sheetnames:
                 probes_por_fix = leer_set_pines_lenovo(wb)
                 ws = wb["Fixtures_Lenovo"]
-                # CORREGIDO: Todos juntos, sin filtrar Tester. Todos tienen Fix ID, todos son fixtures.
                 for row in list(ws.values)[1:]:
                     if len(row) < 9 or not row[4] or not row[3]:
                         continue
                     tipo = str(row[3]).strip()
-                    # YA NO SE BRINCA Tester
                     fix_id = str(row[4]).strip()
                     autofile = str(row[5] or "").strip()
                     assembly = str(row[6] or "").strip()
@@ -644,5 +650,10 @@ def borrar_todos():
     con.commit()
     con.close()
     return jsonify({"ok": True})
+
+# --- RENDER: Usa el puerto que Render te da, no el 5000 fijo ---
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000)
+    port = int(os.environ.get("PORT", 5000))
+    print(f"DB en: {DB}")
+    print(f"Corriendo en puerto: {port}")
+    app.run(host="0.0.0.0", port=port)
