@@ -1,3 +1,4 @@
-Flask
-openpyxl
+flask
 gunicorn
+openpyxl
+psycopg2-binary
