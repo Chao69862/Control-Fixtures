@@ -127,8 +127,8 @@ def index():
     {alerta}
     <h3>Control Fixtures Lenovo <span class="badge bg-success">V6.2 Neon</span></h3>
     <div class="card p-3 mb-3">
-      <div class="d-flex justify-content-between"><b>Avance General de Vida</b><b>{pct_general:.1f}% consumido</b></div>
-      <div class="progress" style="height:24px"><div class="progress-bar bg-{color_general}" style="width:{pct_general:.1f}%">{pct_general:.1f}%</div></div>
+      #<div class="d-flex justify-content-between"><b>Avance General de Vida</b><b>{pct_general:.1f}% consumido</b></div>
+      #<div class="progress" style="height:24px"><div class="progress-bar bg-{color_general}" style="width:{pct_general:.1f}%">{pct_general:.1f}%</div></div>
       <div class="mt-2 d-flex gap-2 flex-wrap">
         <span class="badge bg-success">🟢 VERDE: {verdes}</span>
         <span class="badge bg-warning text-dark">🟡 AMARILLO: {len(amarillos)}</span>
