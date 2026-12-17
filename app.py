@@ -1,4 +1,4 @@
-# app.py V6.3 Neon - LENOVO 2026 - Fixtures + NPI Tracker
+# app.py V6.4 Neon - LENOVO 2026 - Fixtures + NPI Tracker + Pendientes + Docs + Fallas
 import os, io, json
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
@@ -27,22 +27,28 @@ def init_db():
         cur.execute(f"ALTER TABLE fixtures ADD COLUMN IF NOT EXISTS {col}")
     cur.execute("""CREATE TABLE IF NOT EXISTS historial(
         id SERIAL PRIMARY KEY, fix_id TEXT, cantidad INTEGER, fecha TEXT, nota TEXT)""")
-    # --- NPI TRACKER ---
     cur.execute("""CREATE TABLE IF NOT EXISTS npi_models(
-        id SERIAL PRIMARY KEY,
-        modelo TEXT NOT NULL, fase TEXT NOT NULL,
+        id SERIAL PRIMARY KEY, modelo TEXT NOT NULL, fase TEXT NOT NULL,
         build_date DATE, qty_planeada INTEGER DEFAULT 0, qty_construida INTEGER DEFAULT 0,
         fix_id TEXT DEFAULT '', asset_number TEXT DEFAULT '',
         set_validado TEXT DEFAULT 'No', programa TEXT DEFAULT '', fpy NUMERIC DEFAULT 0,
-        owner TEXT DEFAULT '', estado_manual TEXT DEFAULT '',
-        riesgo TEXT DEFAULT '', fecha_compromiso DATE,
+        owner TEXT DEFAULT '', riesgo TEXT DEFAULT '', fecha_compromiso DATE,
         gate_fixture TEXT DEFAULT 'Amarillo', gate_programa TEXT DEFAULT 'Amarillo',
         gate_material TEXT DEFAULT 'Amarillo', gate_documentacion TEXT DEFAULT 'Amarillo',
-        gate_validacion TEXT DEFAULT 'Amarillo',
-        UNIQUE(modelo, fase))""")
+        gate_validacion TEXT DEFAULT 'Amarillo', UNIQUE(modelo, fase))""")
     cur.execute("""CREATE TABLE IF NOT EXISTS npi_historial(
         id SERIAL PRIMARY KEY, npi_id INTEGER, modelo TEXT, fase TEXT,
         cambio TEXT, usuario TEXT, fecha TEXT)""")
+    cur.execute("""CREATE TABLE IF NOT EXISTS pendientes(
+        id SERIAL PRIMARY KEY, actividad TEXT NOT NULL, ponderacion INTEGER DEFAULT 5,
+        owner TEXT DEFAULT '', fecha_compromiso DATE, estado TEXT DEFAULT 'Abierto', creado TEXT)""")
+    cur.execute("""CREATE TABLE IF NOT EXISTS npi_docs(
+        id SERIAL PRIMARY KEY, npi_id INTEGER, tipo TEXT, nombre TEXT,
+        realizado BOOLEAN DEFAULT FALSE, notas TEXT, archivo BYTEA, archivo_nombre TEXT)""")
+    cur.execute("""CREATE TABLE IF NOT EXISTS npi_fallas(
+        id SERIAL PRIMARY KEY, npi_id INTEGER, falla TEXT, categoria TEXT,
+        piezas_afectadas INTEGER DEFAULT 0, contribucion_yield NUMERIC DEFAULT 0,
+        accion TEXT DEFAULT '', fecha TEXT)""")
     con.commit(); cur.close(); con.close()
 
 def estado_fixture(act):
@@ -51,20 +57,14 @@ def estado_fixture(act):
     return "VERDE","success"
 
 def estado_npi(row, fixture_act, tiene_probes):
-    # Reglas fijas, no se cambian segun junta
     gates = [row.get("gate_fixture"), row.get("gate_programa"), row.get("gate_material"), row.get("gate_documentacion"), row.get("gate_validacion")]
-    # Gate fixture automatico por contador
     if fixture_act >= 54000: gates[0] = "Rojo"
     elif fixture_act >= 30000 and gates[0] == "Verde": gates[0] = "Amarillo"
     fpy = float(row.get("fpy") or 0)
-    if "Rojo" in gates or not tiene_probes or (row.get("set_validado") == "No" and fpy == 0 and False):
-        pass
-    # Rojo: fixture >=90%, sin set, sin programa, gate rojo, build detenido
     if fixture_act >= 54000 or "Rojo" in gates or not tiene_probes or not (row.get("programa") or "").strip():
         return "ROJO", "danger", gates, "Fixture >=90% / Sin set / Sin programa / Gate en rojo"
     if fixture_act >= 30000 or "Amarillo" in gates or fpy < 95 or (row.get("set_validado") == "No"):
-        motivo = "Fixture 50-89% / FPY bajo / Material parcial / Gate amarillo / Set no validado"
-        return "AMARILLO", "warning", gates, motivo
+        return "AMARILLO", "warning", gates, "Fixture 50-89% / FPY bajo / Gate amarillo / Set no validado"
     return "VERDE", "success", gates, "Build en fecha, fixture <50%, FPY en meta"
 
 def log_npi(npi_id, modelo, fase, cambio, usuario="Admin"):
@@ -133,7 +133,7 @@ def index():
     return render_template_string(f"""
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <div class="container-fluid p-4">{alerta}
-    <div class="d-flex justify-content-between align-items-center"><h3>Control Fixtures Lenovo <span class="badge bg-success">V6.3 Neon</span></h3>
+    <div class="d-flex justify-content-between align-items-center"><h3>Control Fixtures Lenovo <span class="badge bg-success">V6.4 Neon</span></h3>
     <div><a href="/npi" class="btn btn-primary">📋 NPI Tracker</a> {admin}</div></div>
     <div class="card p-3 mb-3"><div class="d-flex justify-content-between"><b>Avance General de Vida</b><b>{pct_general:.1f}% consumido</b></div>
     <div class="progress" style="height:24px"><div class="progress-bar bg-{color_general}" style="width:{pct_general:.1f}%">{pct_general:.1f}%</div></div>
@@ -158,14 +158,11 @@ def npi_page():
     fix_map = {f["fix_id"]: f for f in fixtures}
     cur.execute("SELECT * FROM npi_models ORDER BY build_date NULLS LAST, modelo, fase")
     models = cur.fetchall()
-    # KPIs
     hoy = date.today()
-    proxima = hoy + timedelta(days=14)
     total = len(models)
-    ontime = 0; fpy_sum=0; fpy_n=0; ready=0; issues_viejos=0
+    fpy_sum=0; fpy_n=0; ready=0; issues_viejos=0
     for m in models:
         if m["fpy"]: fpy_sum+=float(m["fpy"]); fpy_n+=1
-    # Construir filas
     filas=""; rojos_npi=[]; amarillos_npi=[]
     for m in models:
         fx = fix_map.get(m["fix_id"] or "")
@@ -178,11 +175,8 @@ def npi_page():
         if est=="ROJO": rojos_npi.append(f"{m['modelo']} {m['fase']}")
         elif est=="AMARILLO": amarillos_npi.append(f"{m['modelo']} {m['fase']}")
         if est=="VERDE": ready+=1
-        # Avance build
         avance = (m["qty_construida"]/m["qty_planeada"]*100) if (m["qty_planeada"] or 0) else 0
-        # Gates badges
         gates_html = " ".join([f"<span class='badge bg-{'success' if g=='Verde' else 'danger' if g=='Rojo' else 'warning text-dark'}'>{n[:3]}:{g}</span>" for n,g in zip(["Fix","Prog","Mat","Doc","Val"], gates)])
-        # Riesgo >7 dias: si fecha compromiso ya paso y sigue en rojo/amarillo
         viejo = ""
         if m["fecha_compromiso"] and m["fecha_compromiso"] < hoy - timedelta(days=7) and est!="VERDE":
             viejo = " <span class='badge bg-dark'>Issue >7 días</span>"; issues_viejos+=1
@@ -200,55 +194,85 @@ def npi_page():
         <td>{m['riesgo'] or '-'}<br><small>{motivo}</small></td>
         <td><button class='btn btn-sm btn-outline-primary' onclick="editar({m['id']})">Editar</button>
         {"<button class='btn btn-sm btn-outline-danger' onclick=\"eliminar("+str(m['id'])+")\">Borrar</button>" if es_admin() else ""}</td></tr>"""
-    # KPIs header
     fpy_prom = (fpy_sum/fpy_n) if fpy_n else 0
     readiness = (ready/total*100) if total else 0
-    # Builds esta semana / siguiente
     esta_semana = [m for m in models if m["build_date"] and hoy <= m["build_date"] <= hoy+timedelta(days=7)]
     siguiente = [m for m in models if m["build_date"] and hoy+timedelta(days=8) <= m["build_date"] <= hoy+timedelta(days=14)]
-    # Opciones fixture para el form
     opciones = "".join([f"<option value='{f['fix_id']}'>{f['fix_id']} - {f['producto']} - {f['activaciones']:,} - {estado_fixture(f['activaciones'])[0]}</option>" for f in fixtures])
+    opciones_npi = "".join([f"<option value='{m['id']}'>{m['modelo']} - {m['fase']} - Build {m['build_date'] or 'sin fecha'}</option>" for m in models])
     cur.close(); con.close()
     admin_btn = "<a href='/logout' class='btn btn-danger btn-sm'>Salir Admin</a>" if es_admin() else "<a href='/login' class='btn btn-dark btn-sm'>Entrar Admin</a>"
+    form_npi = f"""<div class='card p-3 mb-3'><h5>Nuevo / Editar Modelo NPI</h5><form id='formNpi' class='row g-2'>
+    <div class='col-md-3'><label>Modelo / Assembly *</label><input name='modelo' class='form-control' placeholder='5B11xxxx' required></div>
+    <div class='col-md-2'><label>Fase *</label><select name='fase' class='form-control'><option>EVT</option><option>DVT</option><option>PVT</option><option>MPS</option></select></div>
+    <div class='col-md-2'><label>Build date</label><input type='date' name='build_date' class='form-control'></div>
+    <div class='col-md-2'><label>Qty planeada</label><input type='number' name='qty_planeada' class='form-control' value='0'></div>
+    <div class='col-md-2'><label>Qty construida</label><input type='number' name='qty_construida' class='form-control' value='0'></div>
+    <div class='col-md-3'><label>Fixture ID *</label><select name='fix_id' class='form-control' required><option value=''>Elige fixture...</option>{opciones}</select></div>
+    <div class='col-md-2'><label>Set validado</label><select name='set_validado' class='form-control'><option>No</option><option>Sí</option></select></div>
+    <div class='col-md-2'><label>Programa / versión</label><input name='programa' class='form-control' placeholder='v1.3'></div>
+    <div class='col-md-2'><label>FPY %</label><input type='number' step='0.1' name='fpy' class='form-control' value='0'></div>
+    <div class='col-md-2'><label>Owner</label><input name='owner' class='form-control' placeholder='TE / ME'></div>
+    <div class='col-md-2'><label>Fecha compromiso</label><input type='date' name='fecha_compromiso' class='form-control'></div>
+    <div class='col-md-12'><label>Riesgo / Bloqueo</label><input name='riesgo' class='form-control' placeholder='Faltan pines tipo X'></div>
+    <div class='col-md-12'><b>Gates:</b> Fixture <select name='gate_fixture'><option>Verde</option><option selected>Amarillo</option><option>Rojo</option></select>
+    Programa <select name='gate_programa'><option>Verde</option><option selected>Amarillo</option><option>Rojo</option></select>
+    Material <select name='gate_material'><option>Verde</option><option selected>Amarillo</option><option>Rojo</option></select>
+    Documentación <select name='gate_documentacion'><option>Verde</option><option selected>Amarillo</option><option>Rojo</option></select>
+    Validación <select name='gate_validacion'><option>Verde</option><option selected>Amarillo</option><option>Rojo</option></select></div>
+    <div class='col-md-12'><input type='hidden' name='id' id='npi_id'><button class='btn btn-success'>💾 Guardar NPI</button> <button type='button' class='btn btn-secondary' onclick='limpiar()'>Limpiar</button></div></form></div>""" if es_admin() else "<div class='alert alert-warning'>Modo Operador: solo ver NPI. Entra como Admin para editar.</div>"
     return render_template_string(f"""
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <div class="container-fluid p-4">
-    <div class="d-flex justify-content-between"><h3>📋 NPI Tracker <span class="badge bg-primary">V6.3</span></h3><div><a href="/" class="btn btn-outline-secondary">← Fixtures</a> {admin_btn}</div></div>
+    <div class="d-flex justify-content-between"><h3>📋 NPI Tracker <span class="badge bg-primary">V6.4</span></h3><div><a href="/" class="btn btn-outline-secondary">← Fixtures</a> {admin_btn}</div></div>
     <div class="alert alert-{'danger' if rojos_npi else 'warning' if amarillos_npi else 'success'}">
       <b>🔴 ROJO: {len(rojos_npi)} | 🟡 AMARILLO: {len(amarillos_npi)} | 🟢 VERDE: {ready}</b><br>
       <small>Rojo: {", ".join(rojos_npi) or "Ninguno"}<br>Amarillo: {", ".join(amarillos_npi) or "Ninguno"}</small></div>
     <div class="row mb-3">
-      <div class="col"><div class="card p-3 text-center"><b>On-time / Total Builds</b><h4>{total}</h4><small>Modelos/Fase registrados</small></div></div>
-      <div class="col"><div class="card p-3 text-center"><b>FPY Promedio</b><h4>{fpy_prom:.1f}%</h4><small>Por modelo/fase</small></div></div>
-      <div class="col"><div class="card p-3 text-center"><b>Fixture Readiness</b><h4>{readiness:.0f}%</h4><small>En verde antes del build</small></div></div>
-      <div class="col"><div class="card p-3 text-center"><b>Issues >7 días</b><h4>{issues_viejos}</h4><small>Riesgos envejecidos</small></div></div>
-      <div class="col"><div class="card p-3 text-center"><b>Builds esta semana</b><h4>{len(esta_semana)}</h4><small>Próximos 7 días</small></div></div>
-      <div class="col"><div class="card p-3 text-center"><b>Próxima semana</b><h4>{len(siguiente)}</h4><small>8-14 días</small></div></div>
+      <div class="col"><div class="card p-3 text-center"><b>Total Builds</b><h4>{total}</h4><small>Modelo/Fase</small></div></div>
+      <div class="col"><div class="card p-3 text-center"><b>FPY Promedio</b><h4>{fpy_prom:.1f}%</h4></div></div>
+      <div class="col"><div class="card p-3 text-center"><b>Fixture Readiness</b><h4>{readiness:.0f}%</h4><small>En verde</small></div></div>
+      <div class="col"><div class="card p-3 text-center"><b>Issues >7 días</b><h4>{issues_viejos}</h4></div></div>
+      <div class="col"><div class="card p-3 text-center"><b>Esta semana</b><h4>{len(esta_semana)}</h4></div></div>
+      <div class="col"><div class="card p-3 text-center"><b>Próxima semana</b><h4>{len(siguiente)}</h4></div></div>
     </div>
     <div class="card p-3 mb-3"><h5>Cadencia semanal - Junta 30 min</h5>
     <b>Esta semana:</b> {", ".join([f"{m['modelo']} {m['fase']} ({m['build_date']})" for m in esta_semana]) or "Sin builds"}<br>
     <b>Siguiente:</b> {", ".join([f"{m['modelo']} {m['fase']} ({m['build_date']})" for m in siguiente]) or "Sin builds"}<br>
     <small>Revisar: modelos en amarillo/rojo y por qué, fixtures que van a entrar en amarillo antes del próximo build, acciones con owner y fecha.</small></div>
-    {"<div class='card p-3 mb-3'><h5>Nuevo / Editar Modelo NPI</h5><form id='formNpi' class='row g-2'>" + 
-    "<div class='col-md-3'><label>Modelo / Assembly *</label><input name='modelo' class='form-control' placeholder='5B11xxxx' required></div>" +
-    "<div class='col-md-2'><label>Fase *</label><select name='fase' class='form-control'><option>EVT</option><option>DVT</option><option>PVT</option><option>MPS</option></select></div>" +
-    "<div class='col-md-2'><label>Build date</label><input type='date' name='build_date' class='form-control'></div>" +
-    "<div class='col-md-2'><label>Qty planeada</label><input type='number' name='qty_planeada' class='form-control' value='0'></div>" +
-    "<div class='col-md-2'><label>Qty construida</label><input type='number' name='qty_construida' class='form-control' value='0'></div>" +
-    "<div class='col-md-3'><label>Fixture ID *</label><select name='fix_id' class='form-control' required><option value=''>Elige fixture...</option>" + opciones + "</select></div>" +
-    "<div class='col-md-2'><label>Set validado</label><select name='set_validado' class='form-control'><option>No</option><option>Sí</option></select></div>" +
-    "<div class='col-md-2'><label>Programa / versión</label><input name='programa' class='form-control' placeholder='v1.3'></div>" +
-    "<div class='col-md-2'><label>FPY %</label><input type='number' step='0.1' name='fpy' class='form-control' value='0'></div>" +
-    "<div class='col-md-2'><label>Owner</label><input name='owner' class='form-control' placeholder='TE / ME / Tu nombre'></div>" +
-    "<div class='col-md-2'><label>Fecha compromiso</label><input type='date' name='fecha_compromiso' class='form-control'></div>" +
-    "<div class='col-md-12'><label>Riesgo / Bloqueo</label><input name='riesgo' class='form-control' placeholder='Faltan pines tipo X'></div>" +
-    "<div class='col-md-12'><b>Gates:</b> Fixture <select name='gate_fixture'><option>Verde</option><option selected>Amarillo</option><option>Rojo</option></select> " +
-    "Programa <select name='gate_programa'><option>Verde</option><option selected>Amarillo</option><option>Rojo</option></select> " +
-    "Material <select name='gate_material'><option>Verde</option><option selected>Amarillo</option><option>Rojo</option></select> " +
-    "Documentación <select name='gate_documentacion'><option>Verde</option><option selected>Amarillo</option><option>Rojo</option></select> " +
-    "Validación <select name='gate_validacion'><option>Verde</option><option selected>Amarillo</option><option>Rojo</option></select></div>" +
-    "<div class='col-md-12'><input type='hidden' name='id' id='npi_id'><button class='btn btn-success'>💾 Guardar NPI</button> <button type='button' class='btn btn-secondary' onclick='limpiar()'>Limpiar</button></div></form></div>" if es_admin() else "<div class='alert alert-warning'>Modo Operador: solo ver NPI. Entra como Admin para editar.</div>"}
+    {form_npi}
     <div class="table-responsive"><table class="table table-striped table-sm"><tr><th>Modelo / Fase</th><th>Build / Compromiso</th><th>Qty / Avance</th><th>Fixture + Asset + Counter</th><th>Programa / FPY</th><th>Gates + Motivo</th><th>Owner</th><th>Estado</th><th>Riesgo / Bloqueo</th><th>Acción</th></tr>{filas}</table></div>
+
+    <div class="card p-3 mb-3"><h5>📝 Pendientes Generales - Ponderación 1 a 10</h5>
+    <div id="listaPend">Cargando...</div>
+    <form id="formPend" class="row g-2 mt-2">
+    <div class="col-md-5"><input name="actividad" class="form-control" placeholder="Actividad *" required></div>
+    <div class="col-md-2"><select name="ponderacion" class="form-control"><option value="10">10 Crítico</option><option value="8">8 Alto</option><option value="5" selected>5 Medio</option><option value="3">3 Bajo</option><option value="1">1 Menor</option></select></div>
+    <div class="col-md-2"><input name="owner" class="form-control" placeholder="Owner"></div>
+    <div class="col-md-2"><input type="date" name="fecha_compromiso" class="form-control"></div>
+    <div class="col-md-1"><button class="btn btn-success">Agregar</button></div></form>
+    <small>1 = menor, 10 = crítico. Se ordena solo, lo más crítico arriba.</small></div>
+
+    <div class="card p-3 mb-3"><h5>📁 Documentación y Fallas por Modelo - Bajo Yield</h5>
+    <label>Elige NPI:</label> <select id="selNpiDoc" class="form-control" style="max-width:500px" onchange="cargarDocsFallas()"><option value="">Elige modelo/fase...</option>{opciones_npi}</select>
+    <div class="row mt-2"><div class="col-md-6"><h6>Checklist / Archivos</h6><div id="listaDocs">Elige un NPI arriba</div>
+    <form id="formDoc" enctype="multipart/form-data" class="border p-2 mt-2">
+    <select name="tipo" class="form-control mb-1"><option>MOI</option><option>Programa</option><option>Debug</option><option>SOP</option><option>Golden Sample</option><option>GR&R</option><option>Otro</option></select>
+    <input name="nombre" class="form-control mb-1" placeholder="Nombre / versión">
+    <input type="file" name="archivo" class="form-control mb-1">
+    <input name="notas" class="form-control mb-1" placeholder="Notas">
+    <label><input type="checkbox" name="realizado"> Ya realizado / liberado</label><br>
+    <button class="btn btn-primary btn-sm mt-1">Subir / Palomear</button></form></div>
+    <div class="col-md-6"><h6>🔴 Fallas principales - Contribución al bajo yield</h6><div id="listaFallas">Elige un NPI arriba</div>
+    <form id="formFalla" class="border p-2 mt-2 row g-1">
+    <div class="col-12"><input name="falla" class="form-control" placeholder="Falla * ej: Open en pin P12" required></div>
+    <div class="col-6"><input name="categoria" class="form-control" placeholder="Categoría ej: Pines / Programa"></div>
+    <div class="col-3"><input type="number" name="piezas_afectadas" class="form-control" placeholder="Pzas"></div>
+    <div class="col-3"><input type="number" step="0.1" name="contribucion_yield" class="form-control" placeholder="% yield"></div>
+    <div class="col-12"><input name="accion" class="form-control" placeholder="Acción correctiva"></div>
+    <div class="col-12"><button class="btn btn-danger btn-sm">Agregar falla</button></div></form>
+    <small>Se ordena por % de contribución. Así ves qué te tumba el FPY.</small></div></div></div>
+
     <div class="card p-3 mt-3"><h6>Historial NPI - Quién cambió, cuándo y por qué</h6><div id="histNpi">Cargando...</div></div>
     </div>
     <script>
@@ -258,7 +282,29 @@ def npi_page():
     async function editar(id){{let r=await fetch('/api/npi/'+id);let d=await r.json();let f=document.getElementById('formNpi');for(let k in d){{if(f[k])f[k].value=d[k]||'';}}document.getElementById('npi_id').value=d.id;window.scrollTo(0,0);}}
     async function eliminar(id){{if(!confirm('¿Borrar este modelo NPI?'))return;await fetch('/api/npi/'+id,{{method:'DELETE'}});location.reload();}}
     document.getElementById('formNpi')?.addEventListener('submit',async e=>{{e.preventDefault();let fd=new FormData(e.target);let o={{}};fd.forEach((v,k)=>o[k]=v);let r=await fetch('/api/npi',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(o)}});let d=await r.json();alert(d.mensaje||d.error);if(d.ok)location.reload();}});
+    async function cargarPend(){{let r=await fetch('/api/pendientes');let d=await r.json();
+    document.getElementById('listaPend').innerHTML=d.map(p=>`<div class="d-flex justify-content-between border-bottom py-1"><span><span class="badge bg-${{p.ponderacion>=8?'danger':p.ponderacion>=5?'warning text-dark':'success'}}">${{p.ponderacion}}</span> <b>${{p.actividad}}</b> - ${{p.owner||'-'}} - ${{p.fecha_compromiso||'sin fecha'}} - <i>${{p.estado}}</i></span><span>${{p.estado!='Cerrado'?`<button class="btn btn-sm btn-outline-success" onclick="cerrarPend(${{p.id}})">Cerrar</button>`:''}} <button class="btn btn-sm btn-outline-danger" onclick="borrarPend(${{p.id}})">X</button></span></div>`).join('')||'Sin pendientes';}}
+    async function cerrarPend(id){{let r=await fetch('/api/pendientes');let d=await r.json();let p=d.find(x=>x.id==id);if(p){{p.estado='Cerrado';await fetch('/api/pendientes/'+id,{{method:'PUT',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(p)}});}}cargarPend();}}
+    async function borrarPend(id){{if(!confirm('¿Borrar?'))return;await fetch('/api/pendientes/'+id,{{method:'DELETE'}});cargarPend();}}
+    document.getElementById('formPend')?.addEventListener('submit',async e=>{{e.preventDefault();let o={{}};new FormData(e.target).forEach((v,k)=>o[k]=v);await fetch('/api/pendientes',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(o)}});e.target.reset();cargarPend();}});
+    cargarPend();
+    async function cargarDocsFallas(){{let nid=document.getElementById('selNpiDoc').value;if(!nid)return;
+    let rd=await fetch('/api/npi/'+nid+'/docs');let docs=await rd.json();
+    document.getElementById('listaDocs').innerHTML=docs.map(x=>`<div class="border-bottom py-1"><input type="checkbox" ${{x.realizado?'checked':''}} onchange="toggleDoc(${{x.id}})"> <b>${{x.tipo}}</b> - ${{x.nombre}} ${{x.archivo_nombre?`<a href="/api/npi/docs/${{x.id}}/archivo">📎 ${{x.archivo_nombre}}</a>`:''}}<br><small>${{x.notas||''}}</small></div>`).join('')||'Sin docs';
+    let rf=await fetch('/api/npi/'+nid+'/fallas');let fallas=await rf.json();
+    let total=fallas.reduce((s,f)=>s+parseFloat(f.contribucion_yield||0),0);
+    document.getElementById('listaFallas').innerHTML=`<b>Total impacto: ${{total.toFixed(1)}}% de yield perdido</b>`+fallas.map(f=>`<div class="border-bottom py-1"><b>${{f.falla}}</b> (${{f.categoria}}) - ${{f.piezas_afectadas}} pzas - <span class="badge bg-danger">-${{f.contribucion_yield}}%</span><br><small>Acción: ${{f.accion||'-'}}</small></div>`).join('')||'Sin fallas';}}
+    async function toggleDoc(id){{await fetch('/api/npi/docs/'+id+'/toggle',{{method:'POST'}});cargarDocsFallas();}}
+    document.getElementById('formDoc')?.addEventListener('submit',async e=>{{e.preventDefault();let nid=document.getElementById('selNpiDoc').value;if(!nid)return alert('Elige NPI');await fetch('/api/npi/'+nid+'/docs',{{method:'POST',body:new FormData(e.target)}});e.target.reset();cargarDocsFallas();}});
+    document.getElementById('formFalla')?.addEventListener('submit',async e=>{{e.preventDefault();let nid=document.getElementById('selNpiDoc').value;if(!nid)return alert('Elige NPI');let o={{}};new FormData(e.target).forEach((v,k)=>o[k]=v);await fetch('/api/npi/'+nid+'/fallas',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(o)}});e.target.reset();cargarDocsFallas();}});
     </script>""")
+
+@app.route("/api/npi/list")
+def npi_list():
+    con=db(); cur=con.cursor(); cur.execute("SELECT id,modelo,fase,build_date FROM npi_models ORDER BY modelo,fase"); rows=[dict(r) for r in cur.fetchall()]
+    for r in rows:
+        if r.get("build_date"): r["build_date"]=r["build_date"].isoformat()
+    cur.close(); con.close(); return jsonify(rows)
 
 @app.route("/api/npi", methods=["POST"])
 def npi_guardar():
@@ -267,7 +313,6 @@ def npi_guardar():
     if not d.get("modelo") or not d.get("fase") or not d.get("fix_id"):
         return jsonify({"error":"Falta Modelo, Fase o Fixture ID"}),400
     con=db(); cur=con.cursor()
-    # Traer asset del fixture si no viene
     cur.execute("SELECT asset_number FROM fixtures WHERE fix_id=%s",(d["fix_id"],)); fx=cur.fetchone()
     asset = d.get("asset_number") or (fx["asset_number"] if fx else "")
     nid = d.get("id")
@@ -303,6 +348,82 @@ def npi_uno(nid):
 @app.route("/api/npi/historial")
 def npi_hist():
     con=db(); cur=con.cursor(); cur.execute("SELECT * FROM npi_historial ORDER BY id DESC LIMIT 100"); rows=[dict(x) for x in cur.fetchall()]; cur.close(); con.close(); return jsonify(rows)
+
+# ============ PENDIENTES GENERALES ============
+@app.route("/api/pendientes", methods=["GET","POST"])
+def pendientes():
+    con=db(); cur=con.cursor()
+    if request.method=="POST":
+        if not es_admin(): return jsonify({"error":"Solo Admin"}),403
+        d=request.json or {}
+        pond = max(1, min(10, int(d.get("ponderacion") or 5)))
+        cur.execute("INSERT INTO pendientes(actividad,ponderacion,owner,fecha_compromiso,estado,creado) VALUES(%s,%s,%s,%s,%s,%s) RETURNING id",
+            (d.get("actividad"), pond, d.get("owner",""), d.get("fecha_compromiso") or None, d.get("estado","Abierto"), hora().strftime("%Y-%m-%d %H:%M")))
+        con.commit(); cur.close(); con.close()
+        return jsonify({"ok":True,"mensaje":"Pendiente guardado"})
+    cur.execute("SELECT * FROM pendientes ORDER BY ponderacion DESC, fecha_compromiso NULLS LAST")
+    rows=[dict(r) for r in cur.fetchall()]
+    for r in rows:
+        if r.get("fecha_compromiso"): r["fecha_compromiso"]=r["fecha_compromiso"].isoformat()
+    cur.close(); con.close(); return jsonify(rows)
+
+@app.route("/api/pendientes/<int:pid>", methods=["PUT","DELETE"])
+def pendiente_uno(pid):
+    if not es_admin(): return jsonify({"error":"Solo Admin"}),403
+    con=db(); cur=con.cursor()
+    if request.method=="DELETE":
+        cur.execute("DELETE FROM pendientes WHERE id=%s",(pid,))
+    else:
+        d=request.json or {}
+        cur.execute("UPDATE pendientes SET actividad=%s,ponderacion=%s,owner=%s,fecha_compromiso=%s,estado=%s WHERE id=%s",
+            (d.get("actividad"), max(1,min(10,int(d.get("ponderacion") or 5))), d.get("owner",""), d.get("fecha_compromiso") or None, d.get("estado","Abierto"), pid))
+    con.commit(); cur.close(); con.close(); return jsonify({"ok":True})
+
+# ============ DOCS Y FALLAS POR NPI ============
+@app.route("/api/npi/<int:nid>/docs", methods=["GET","POST"])
+def npi_docs(nid):
+    con=db(); cur=con.cursor()
+    if request.method=="POST":
+        if not es_admin(): return jsonify({"error":"Solo Admin"}),403
+        if request.content_type and "multipart" in request.content_type:
+            tipo=request.form.get("tipo"); nombre=request.form.get("nombre") or tipo
+            realizado=request.form.get("realizado")=="on"
+            notas=request.form.get("notas","")
+            f=request.files.get("archivo"); data=None; fname=None
+            if f and f.filename: data=f.read(); fname=f.filename
+            cur.execute("INSERT INTO npi_docs(npi_id,tipo,nombre,realizado,notas,archivo,archivo_nombre) VALUES(%s,%s,%s,%s,%s,%s,%s)",
+                (nid,tipo,nombre,realizado,notas,psycopg2.Binary(data) if data else None,fname))
+        else:
+            d=request.json or {}
+            cur.execute("INSERT INTO npi_docs(npi_id,tipo,nombre,realizado,notas) VALUES(%s,%s,%s,%s,%s)",
+                (nid,d.get("tipo"),d.get("nombre") or d.get("tipo"),d.get("realizado",False),d.get("notas","")))
+        con.commit(); cur.close(); con.close(); return jsonify({"ok":True})
+    cur.execute("SELECT id,tipo,nombre,realizado,notas,archivo_nombre FROM npi_docs WHERE npi_id=%s ORDER BY tipo",(nid,))
+    rows=[dict(r) for r in cur.fetchall()]; cur.close(); con.close(); return jsonify(rows)
+
+@app.route("/api/npi/docs/<int:did>/toggle", methods=["POST"])
+def doc_toggle(did):
+    if not es_admin(): return jsonify({"error":"Solo Admin"}),403
+    con=db(); cur=con.cursor(); cur.execute("UPDATE npi_docs SET realizado=NOT realizado WHERE id=%s",(did,))
+    con.commit(); cur.close(); con.close(); return jsonify({"ok":True})
+
+@app.route("/api/npi/docs/<int:did>/archivo")
+def doc_archivo(did):
+    con=db(); cur=con.cursor(); cur.execute("SELECT archivo,archivo_nombre FROM npi_docs WHERE id=%s",(did,)); r=cur.fetchone(); cur.close(); con.close()
+    if not r or not r["archivo"]: return "Sin archivo",404
+    return send_file(io.BytesIO(bytes(r["archivo"])), as_attachment=True, download_name=r["archivo_nombre"] or "doc")
+
+@app.route("/api/npi/<int:nid>/fallas", methods=["GET","POST"])
+def npi_fallas(nid):
+    con=db(); cur=con.cursor()
+    if request.method=="POST":
+        if not es_admin(): return jsonify({"error":"Solo Admin"}),403
+        d=request.json or {}
+        cur.execute("INSERT INTO npi_fallas(npi_id,falla,categoria,piezas_afectadas,contribucion_yield,accion,fecha) VALUES(%s,%s,%s,%s,%s,%s,%s)",
+            (nid,d.get("falla"),d.get("categoria",""),int(d.get("piezas_afectadas") or 0),float(d.get("contribucion_yield") or 0),d.get("accion",""),hora().strftime("%Y-%m-%d %H:%M")))
+        con.commit(); cur.close(); con.close(); return jsonify({"ok":True,"mensaje":"Falla registrada"})
+    cur.execute("SELECT * FROM npi_fallas WHERE npi_id=%s ORDER BY contribucion_yield DESC",(nid,))
+    rows=[dict(r) for r in cur.fetchall()]; cur.close(); con.close(); return jsonify(rows)
 
 @app.route("/api/activar",methods=["POST"])
 def activar():
