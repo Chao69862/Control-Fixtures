@@ -1,4 +1,4 @@
-# app.py V6.8 Neon - ICT parpadeo + NPI + FCT/BST + Last CA
+# app.py V6.8.1 Neon - ICT parpadeo + Set de Pines + NPI + FCT/BST + Last CA
 import os, io, json
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
@@ -48,11 +48,7 @@ def init_db():
     cur.execute("CREATE TABLE IF NOT EXISTS npi_docs(id SERIAL PRIMARY KEY, npi_id INTEGER, tipo TEXT, nombre TEXT, realizado BOOLEAN DEFAULT FALSE, notas TEXT, archivo BYTEA, archivo_nombre TEXT)")
     cur.execute("CREATE TABLE IF NOT EXISTS npi_fallas(id SERIAL PRIMARY KEY, npi_id INTEGER, falla TEXT, categoria TEXT, piezas_afectadas INTEGER DEFAULT 0, contribucion_yield NUMERIC DEFAULT 0, accion TEXT DEFAULT '', fecha TEXT)")
     cur.execute("""CREATE TABLE IF NOT EXISTS fct_bst_tests(id SERIAL PRIMARY KEY, serial TEXT, familia TEXT, modelo TEXT, subensamble TEXT, station TEXT, machine_id TEXT, test_result TEXT, fault_desc TEXT, fault_step TEXT, fault_code TEXT, test_start TIMESTAMP, log_file TEXT, UNIQUE(serial, station, test_start))""")
-    # NUEVO: Last CA por modo de falla
-    cur.execute("""CREATE TABLE IF NOT EXISTS fct_bst_ca(
-        id SERIAL PRIMARY KEY, familia TEXT, station TEXT, machine_id TEXT,
-        fault_desc TEXT, fault_step TEXT, accion TEXT, fecha DATE,
-        owner TEXT DEFAULT '', archivo BYTEA, archivo_nombre TEXT, creado TEXT)""")
+    cur.execute("""CREATE TABLE IF NOT EXISTS fct_bst_ca(id SERIAL PRIMARY KEY, familia TEXT, station TEXT, machine_id TEXT, fault_desc TEXT, fault_step TEXT, accion TEXT, fecha DATE, owner TEXT DEFAULT '', archivo BYTEA, archivo_nombre TEXT, creado TEXT)""")
     con.commit(); cur.close(); con.close()
 
 def estado_fixture(act):
@@ -100,17 +96,22 @@ def index():
         badge = f"<span class='badge blink-red'>🔴 ROJO - CAMBIO PINES</span>" if est=="ROJO" else f"<span class='badge bg-{color}'>{est}</span>"
         try: probes=json.loads(r["set_probes"] or "{}")
         except: probes={}
-        probes_html=f"<b>{int(sum(v for v in probes.values() if isinstance(v,(int,float))))} pines</b>" if probes else "Sin set"
+        if probes:
+            total_pines=int(sum(v for v in probes.values() if isinstance(v,(int,float))))
+            lista="<br>".join([f"{k}: <b>{v}</b>" for k,v in probes.items()])
+            probes_html=f"<details><summary><b>{total_pines} pines</b> - ver tipos</summary><small>{lista}</small></details>"
+        else:
+            probes_html="<small class='text-muted'>Sin set registrado</small>"
         filas+=f"<tr class='{clase_fila}'><td>{r['mp_npi']}</td><td>{r['tipo']}</td><td><b>{r['fix_id']}</b><br><small>{r['usi_id']}</small></td><td>{r['producto']}<br><small>Asset {r['asset_number']}</small></td><td><div class='progress'><div class='progress-bar bg-{color}' style='width:{p:.1f}%'>{p:.0f}%</div></div><small>{r['activaciones']:,}/60,000</small></td><td>{badge}</td><td>{probes_html}</td><td><input type='number' id='c_{r['fix_id']}' value='1' style='width:70px'> <button class='btn btn-sm btn-primary' onclick=\"sumar('{r['fix_id']}')\">+ Sumar</button></td></tr>"
     admin="<a href='/logout' class='btn btn-danger btn-sm'>Salir</a>" if es_admin() else "<a href='/login' class='btn btn-dark btn-sm'>Admin</a>"
     importar="""<div class='card p-3 mb-3'><h5>Importar Fixtures ICT</h5><input type='file' id='fExcel' class='form-control'><button class='btn btn-warning mt-2' onclick='importar()'>📥 Importar</button></div>""" if es_admin() else ""
     return render_template_string(f"""<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">{CSS}
     <div class="container-fluid p-4">{alerta}
-    <div class="d-flex justify-content-between"><h3>Fixtures ICT <span class="badge bg-success">V6.8</span></h3>
+    <div class="d-flex justify-content-between"><h3>Fixtures ICT <span class="badge bg-success">V6.8.1</span></h3>
     <div><a href="/npi" class="btn btn-primary">📋 NPI</a> <a href="/fct_bst" class="btn btn-success">🧪 FCT/BST</a> {admin}</div></div>
     <div class="alert alert-info">VERDE {verdes} | AMARILLO {len(amarillos)} | <span class="blink-red px-2">ROJO {len(rojos)}</span> | Avance {pct:.1f}% <a href="/export">Exportar</a></div>
     {importar}<input class="form-control mb-2" placeholder="Buscar..." onkeyup="buscar(this.value)">
-    <table class="table table-striped table-sm" id="tabla"><tr><th>MP/NPI</th><th>Type</th><th>Fix Id</th><th>Assembly</th><th>Counter</th><th>Estado</th><th>Probes</th><th>Accion</th></tr>{filas}</table></div>
+    <table class="table table-striped table-sm" id="tabla"><tr><th>MP/NPI</th><th>Type</th><th>Fix Id</th><th>Assembly</th><th>Counter</th><th>Estado</th><th>Set de Pines</th><th>Accion</th></tr>{filas}</table></div>
     <script>
     function buscar(q){{q=q.toLowerCase();document.querySelectorAll('#tabla tr').forEach((tr,i)=>{{if(i)tr.style.display=tr.innerText.toLowerCase().includes(q)?'':'none'}})}}
     async function sumar(id){{let c=document.getElementById('c_'+id).value;await fetch('/api/activar',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{fix_id:id,cantidad:c}})}});location.reload();}}
@@ -158,7 +159,6 @@ def npi_page():
 @app.route("/fct_bst")
 def fct_bst_page():
     init_db()
-    # 3. Familia se queda fija: URL manda, si no, la guardada en sesion
     familia = request.args.get("familia")
     if familia is None:
         familia = session.get("familia_fct", "")
@@ -172,9 +172,8 @@ def fct_bst_page():
     color_yield="success" if yield_fam>=98 else "warning text-dark" if yield_fam>=95 else "danger"
     where_fail=(where+" AND test_result='FAIL'") if where else "WHERE test_result='FAIL'"
     cur.execute(f"SELECT familia,station,machine_id,fault_desc,fault_step,COUNT(*) cantidad,MAX(test_start) ultima_falla FROM fct_bst_tests {where_fail} GROUP BY familia,station,machine_id,fault_desc,fault_step ORDER BY cantidad DESC LIMIT 100",params)
-    fallas_list=cur.fetchall()
     filas_fallas=""
-    for r in fallas_list:
+    for r in cur.fetchall():
         pct=round(r['cantidad']/falladas*100,2) if falladas else 0
         filas_fallas+=f"<tr><td>{r['familia']}</td><td>{r['station']}</td><td><b>{r['machine_id']}</b></td><td><b>{r['fault_desc'] or '-'}</b><br><small>{r['fault_step'] or ''}</small></td><td>{r['cantidad']:,}</td><td>{pct}%</td><td>{r['ultima_falla']}</td><td><button class='btn btn-sm btn-outline-danger' onclick=\"llenarCA('{r['familia']}','{r['station']}','{r['machine_id']}','{str(r['fault_desc'] or '').replace(chr(39),'')}','{str(r['fault_step'] or '').replace(chr(39),'')}')\">+ Last CA</button></td></tr>"
     cur.execute(f"SELECT familia,subensamble,station,machine_id,COUNT(*) probadas,SUM(CASE WHEN test_result='FAIL' THEN 1 ELSE 0 END) falladas,MIN(test_start) primera,MAX(test_start) ultima FROM fct_bst_tests {where} GROUP BY familia,subensamble,station,machine_id ORDER BY falladas DESC LIMIT 100",params)
@@ -184,40 +183,36 @@ def fct_bst_page():
     filas_resumen="".join([f"<tr><td><b>{r['familia']}</b></td><td>{r['modelo']}</td><td>{r['subensamble']}</td><td>{r['station']}</td><td>{r['probadas']:,}</td><td>{r['falladas']:,}</td><td>{yp(r['probadas'],r['falladas'])}%</td><td>{r['equipos']}</td><td>{r['ultima']}</td></tr>" for r in cur.fetchall()])
     cur.execute(f"SELECT TO_CHAR(test_start,'YYYY-MM') mes,familia,station,COUNT(*) probadas,SUM(CASE WHEN test_result='FAIL' THEN 1 ELSE 0 END) falladas FROM fct_bst_tests {where} GROUP BY mes,familia,station ORDER BY mes",params)
     filas_hist="".join([f"<tr><td>{r['mes']}</td><td>{r['familia']}</td><td>{r['station']}</td><td>{r['probadas']:,}</td><td>{r['falladas']:,}</td><td>{yp(r['probadas'],r['falladas'])}%</td></tr>" for r in cur.fetchall()])
-    # Last CA: la mas reciente por modo de falla
-    cur.execute(f"""SELECT DISTINCT ON (familia,station,fault_desc) id,familia,station,machine_id,fault_desc,fault_step,accion,fecha,owner,archivo_nombre,creado
-        FROM fct_bst_ca {where} ORDER BY familia,station,fault_desc,fecha DESC NULLS LAST,id DESC""",params)
+    cur.execute(f"""SELECT DISTINCT ON (familia,station,fault_desc) id,familia,station,machine_id,fault_desc,fault_step,accion,fecha,owner,archivo_nombre FROM fct_bst_ca {where} ORDER BY familia,station,fault_desc,fecha DESC NULLS LAST,id DESC""",params)
     filas_ca=""
     for r in cur.fetchall():
         archivo=f"<a href='/api/fct_bst/ca/{r['id']}/archivo' target='_blank'>📎 {r['archivo_nombre']}</a>" if r['archivo_nombre'] else "-"
         filas_ca+=f"<tr><td>{r['familia']}</td><td>{r['station']}</td><td>{r['machine_id'] or '-'}</td><td><b>{r['fault_desc'] or '-'}</b><br><small>{r['fault_step'] or ''}</small></td><td>{r['accion']}</td><td>{r['fecha'] or '-'}</td><td>{r['owner'] or '-'}</td><td>{archivo}</td></tr>"
-    # Historial completo CA
-    cur.execute(f"SELECT id,familia,station,machine_id,fault_desc,accion,fecha,owner,archivo_nombre FROM fct_bst_ca {where} ORDER BY id DESC LIMIT 50",params)
+    cur.execute(f"SELECT id,familia,station,fault_desc,accion,fecha,owner,archivo_nombre FROM fct_bst_ca {where} ORDER BY id DESC LIMIT 50",params)
     filas_ca_hist="".join([f"<tr><td>{r['fecha'] or '-'}</td><td>{r['familia']}</td><td>{r['station']}</td><td>{r['fault_desc']}</td><td>{r['accion']}</td><td>{r['owner'] or '-'}</td><td>{'<a href=/api/fct_bst/ca/'+str(r['id'])+'/archivo>📎</a>' if r['archivo_nombre'] else '-'}</td></tr>" for r in cur.fetchall()])
     cur.close(); con.close()
     titulo=familia if familia else "TODAS LAS FAMILIAS"
     def btn_fam(fam,label):
-        activa = (familia==fam)
-        clase = "btn-dark" if activa else "btn-outline-dark"
-        return f"<a href='/fct_bst?familia={fam}' class='btn btn-sm {clase} {'fw-bold' if activa else ''}'>{'● ' if activa else ''}{label}</a>"
-    botones = btn_fam("","Todas")+" "+btn_fam("S219","S219")+" "+btn_fam("F4200","F4200")+" "+btn_fam("S419","S419")
-    importar="""<div class='card p-3 mb-3'><h5>Importar CSV FCT/BST</h5><input type='file' id='fFct' class='form-control'><button class='btn btn-success mt-2' id='btnImport' onclick='importarFct()'>📥 Importar</button><div id='txtFct' class='mt-2'></div></div>""" if es_admin() else "<div class='alert alert-warning'>Entra como Admin para importar / cargar Last CA</div>"
-    form_ca=f"""<div class='card p-3 mb-3 border-danger'><h5>📝 Last CA - Última Acción Correctiva por Modo de Falla</h5>
+        activa=(familia==fam); clase="btn-dark" if activa else "btn-outline-dark"
+        return f"<a href='/fct_bst?familia={fam}' class='btn btn-sm {clase}'>{'● ' if activa else ''}{label}</a>"
+    botones=btn_fam("","Todas")+" "+btn_fam("S219","S219")+" "+btn_fam("F4200","F4200")+" "+btn_fam("S419","S419")
+    importar="""<div class='card p-3 mb-3'><h5>Importar CSV FCT/BST</h5><input type='file' id='fFct' class='form-control'><button class='btn btn-success mt-2' id='btnImport' onclick='importarFct()'>📥 Importar</button><div id='txtFct' class='mt-2'></div></div>""" if es_admin() else "<div class='alert alert-warning'>Entra como Admin para importar / Last CA</div>"
+    form_ca=f"""<div class='card p-3 mb-3 border-danger'><h5>📝 Last CA - Última Acción Correctiva</h5>
     <form id='formCA' enctype='multipart/form-data' class='row g-2'>
     <div class='col-md-2'><label>Familia</label><select name='familia' id='ca_familia' class='form-control'><option>S219</option><option>F4200</option><option>S419</option></select></div>
-    <div class='col-md-2'><label>Station</label><input name='station' id='ca_station' class='form-control' placeholder='FCT_A / BST'></div>
-    <div class='col-md-2'><label>Machine ID</label><input name='machine_id' id='ca_machine' class='form-control' placeholder='F4479_219B_MB'></div>
-    <div class='col-md-3'><label>Modo de falla *</label><input name='fault_desc' id='ca_fault' class='form-control' placeholder='SEL check fail' required></div>
-    <div class='col-md-3'><label>Fault Step</label><input name='fault_step' id='ca_step' class='form-control' placeholder='BMC SEL Check'></div>
-    <div class='col-md-8'><label>Acción correctiva *</label><textarea name='accion' class='form-control' rows='2' placeholder='Se reemplazo... se ajusto... se valido...' required></textarea></div>
+    <div class='col-md-2'><label>Station</label><input name='station' id='ca_station' class='form-control'></div>
+    <div class='col-md-2'><label>Machine ID</label><input name='machine_id' id='ca_machine' class='form-control'></div>
+    <div class='col-md-3'><label>Modo de falla *</label><input name='fault_desc' id='ca_fault' class='form-control' required></div>
+    <div class='col-md-3'><label>Fault Step</label><input name='fault_step' id='ca_step' class='form-control'></div>
+    <div class='col-md-8'><label>Acción correctiva *</label><textarea name='accion' class='form-control' rows='2' required></textarea></div>
     <div class='col-md-2'><label>Fecha</label><input type='date' name='fecha' class='form-control'></div>
-    <div class='col-md-2'><label>Owner</label><input name='owner' class='form-control' placeholder='TE / ME'></div>
-    <div class='col-md-6'><label>Imagen / Archivo evidencia</label><input type='file' name='archivo' class='form-control' accept='image/*,.pdf,.xlsx,.docx,.pptx'></div>
+    <div class='col-md-2'><label>Owner</label><input name='owner' class='form-control'></div>
+    <div class='col-md-6'><label>Imagen / Archivo</label><input type='file' name='archivo' class='form-control'></div>
     <div class='col-md-6 d-flex align-items-end'><button class='btn btn-danger'>💾 Guardar Last CA</button></div>
     </form></div>""" if es_admin() else ""
     admin="<a href='/logout' class='btn btn-danger btn-sm'>Salir</a>" if es_admin() else "<a href='/login' class='btn btn-dark btn-sm'>Admin</a>"
     return render_template_string(f"""<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">{CSS}
-    <div class="container-fluid p-4"><div class="d-flex justify-content-between"><h3>🧪 FCT / BST <span class="badge bg-success">V6.8</span></h3>
+    <div class="container-fluid p-4"><div class="d-flex justify-content-between"><h3>🧪 FCT / BST <span class="badge bg-success">V6.8.1</span></h3>
     <div><a href="/" class="btn btn-outline-secondary">ICT</a> <a href="/npi" class="btn btn-outline-primary">NPI</a> {admin}</div></div>
     <div class="mb-3">{botones} <span class="badge bg-primary">Seleccionada: {titulo}</span></div>
     {importar}<h4>Familia: {titulo}</h4>
@@ -230,42 +225,16 @@ def fct_bst_page():
     <div class="col"><div class="card p-3 text-center"><small>ÚLTIMA</small><h6>{total['ultima'] or '-'}</h6></div></div></div>
     <h5>1. Fallas Principales</h5><table class="table table-striped table-sm"><tr><th>Familia</th><th>Station</th><th>Machine</th><th>Falla</th><th>Cant</th><th>%</th><th>Última</th><th>Acción</th></tr>{filas_fallas or '<tr><td colspan=8>Sin datos</td></tr>'}</table>
     {form_ca}
-    <h5>2. Last CA por Modo de Falla</h5>
-    <table class="table table-striped table-sm"><tr><th>Familia</th><th>Station</th><th>Machine</th><th>Falla</th><th>Last CA</th><th>Fecha</th><th>Owner</th><th>Evidencia</th></tr>
-    {filas_ca or '<tr><td colspan=8>Sin Last CA registrada para esta familia</td></tr>'}</table>
-    <details class="mb-4"><summary>Ver historial completo de CA</summary>
-    <table class="table table-sm"><tr><th>Fecha</th><th>Familia</th><th>Station</th><th>Falla</th><th>Acción</th><th>Owner</th><th>Archivo</th></tr>{filas_ca_hist}</table></details>
+    <h5>2. Last CA por Modo de Falla</h5><table class="table table-striped table-sm"><tr><th>Familia</th><th>Station</th><th>Machine</th><th>Falla</th><th>Last CA</th><th>Fecha</th><th>Owner</th><th>Evidencia</th></tr>{filas_ca or '<tr><td colspan=8>Sin Last CA</td></tr>'}</table>
+    <details class="mb-4"><summary>Historial CA</summary><table class="table table-sm"><tr><th>Fecha</th><th>Familia</th><th>Station</th><th>Falla</th><th>Acción</th><th>Owner</th><th>Archivo</th></tr>{filas_ca_hist}</table></details>
     <h5>3. Lista de Equipos</h5><table class="table table-striped table-sm"><tr><th>Familia</th><th>Sub</th><th>Station</th><th>Machine</th><th>Probadas</th><th>Falladas</th><th>Yield</th><th>Primera</th><th>Última</th></tr>{filas_equipos}</table>
     <h5>4. Resumen Sub-ensamble</h5><table class="table table-striped table-sm"><tr><th>Familia</th><th>Modelo</th><th>Sub</th><th>Station</th><th>Probadas</th><th>Falladas</th><th>Yield</th><th>Equipos</th><th>Última</th></tr>{filas_resumen}</table>
     <h5>5. Histórico Mes</h5><table class="table table-striped table-sm"><tr><th>Mes</th><th>Familia</th><th>Station</th><th>Probadas</th><th>Falladas</th><th>Yield</th></tr>{filas_hist}</table></div>
     <script>
-    const FAMILIA_ACTUAL = "{familia}";
-    function llenarCA(fam,station,machine,fault,step){{
-      document.getElementById('ca_familia').value=fam;
-      document.getElementById('ca_station').value=station;
-      document.getElementById('ca_machine').value=machine;
-      document.getElementById('ca_fault').value=fault;
-      document.getElementById('ca_step').value=step;
-      document.getElementById('formCA').scrollIntoView({{behavior:'smooth'}});
-    }}
-    document.getElementById('formCA')?.addEventListener('submit',async e=>{{
-      e.preventDefault();
-      let r=await fetch('/api/fct_bst/ca',{{method:'POST',body:new FormData(e.target)}});
-      let t=await r.text(); alert(t);
-      if(r.ok) location.href='/fct_bst?familia='+encodeURIComponent(FAMILIA_ACTUAL);
-    }});
-    async function importarFct(){{
-      let f=document.getElementById('fFct').files[0]; let txt=document.getElementById('txtFct'); let btn=document.getElementById('btnImport');
-      if(!f){{alert('Primero elige el CSV'); return;}}
-      btn.disabled=true; btn.innerText='Importando...';
-      txt.innerHTML='<div class="alert alert-info">Subiendo '+f.name+'...</div>';
-      let fd=new FormData(); fd.append('file',f);
-      try{{ let r=await fetch('/api/fct_bst/import',{{method:'POST',body:fd}}); let t=await r.text();
-        txt.innerHTML='<div class="alert alert-warning">'+t+'</div>'; alert(t);
-        if(r.ok) location.href='/fct_bst?familia='+encodeURIComponent(FAMILIA_ACTUAL);
-      }}catch(e){{ alert('Error: '+e); }}
-      btn.disabled=false; btn.innerText='📥 Importar';
-    }}
+    const FAMILIA_ACTUAL="{familia}";
+    function llenarCA(fam,station,machine,fault,step){{document.getElementById('ca_familia').value=fam;document.getElementById('ca_station').value=station;document.getElementById('ca_machine').value=machine;document.getElementById('ca_fault').value=fault;document.getElementById('ca_step').value=step;document.getElementById('formCA').scrollIntoView({{behavior:'smooth'}});}}
+    document.getElementById('formCA')?.addEventListener('submit',async e=>{{e.preventDefault();let r=await fetch('/api/fct_bst/ca',{{method:'POST',body:new FormData(e.target)}});alert(await r.text());if(r.ok)location.href='/fct_bst?familia='+encodeURIComponent(FAMILIA_ACTUAL);}});
+    async function importarFct(){{let f=document.getElementById('fFct').files[0];if(!f)return alert('Elige CSV');let fd=new FormData();fd.append('file',f);let r=await fetch('/api/fct_bst/import',{{method:'POST',body:fd}});alert(await r.text());if(r.ok)location.href='/fct_bst?familia='+encodeURIComponent(FAMILIA_ACTUAL);}}
     </script>""")
 
 @app.route("/api/fct_bst/ca", methods=["POST"])
@@ -273,20 +242,13 @@ def fct_bst_ca_guardar():
     if not es_admin(): return jsonify({"error":"Solo Admin"}),403
     try:
         f=request.files.get("archivo"); data=None; fname=None
-        if f and f.filename:
-            data=f.read(); fname=f.filename
+        if f and f.filename: data=f.read(); fname=f.filename
         con=db(); cur=con.cursor()
-        cur.execute("""INSERT INTO fct_bst_ca(familia,station,machine_id,fault_desc,fault_step,accion,fecha,owner,archivo,archivo_nombre,creado)
-            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-            (request.form.get("familia"),request.form.get("station"),request.form.get("machine_id"),
-             request.form.get("fault_desc"),request.form.get("fault_step"),request.form.get("accion"),
-             request.form.get("fecha") or None,request.form.get("owner",""),
-             psycopg2.Binary(data) if data else None,fname,hora().strftime("%Y-%m-%d %H:%M")))
-        con.commit(); cur.close(); con.close()
-        return jsonify({"mensaje":"Last CA guardada ✅"})
+        cur.execute("""INSERT INTO fct_bst_ca(familia,station,machine_id,fault_desc,fault_step,accion,fecha,owner,archivo,archivo_nombre,creado) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (request.form.get("familia"),request.form.get("station"),request.form.get("machine_id"),request.form.get("fault_desc"),request.form.get("fault_step"),request.form.get("accion"),request.form.get("fecha") or None,request.form.get("owner",""),psycopg2.Binary(data) if data else None,fname,hora().strftime("%Y-%m-%d %H:%M")))
+        con.commit(); cur.close(); con.close(); return jsonify({"mensaje":"Last CA guardada ✅"})
     except Exception as e:
-        import traceback; traceback.print_exc()
-        return jsonify({"error":f"{type(e).__name__}: {e}"}),500
+        import traceback; traceback.print_exc(); return jsonify({"error":f"{type(e).__name__}: {e}"}),500
 
 @app.route("/api/fct_bst/ca/<int:cid>/archivo")
 def fct_bst_ca_archivo(cid):
@@ -304,33 +266,25 @@ def fct_bst_import():
         from datetime import datetime as dt
         f=request.files.get("file")
         if not f: return jsonify({"error":"Sin archivo"}),400
-        if not (f.filename or "").lower().endswith(".csv"):
-            return jsonify({"error":"Sube el CSV delgado FCT_BST_slim.csv"}),400
+        if not (f.filename or "").lower().endswith(".csv"): return jsonify({"error":"Sube el CSV delgado"}),400
         texto=f.read().decode("utf-8",errors="ignore")
         lector=csv.DictReader(io.StringIO(texto)); datos=[]; omitidos=0
         for r in lector:
             if not (r.get("Serial No.") or "").strip(): continue
             station=str(r.get("Station") or "").strip().upper()
-            if "FCT" not in station and "BST" not in station:
-                omitidos+=1; continue
+            if "FCT" not in station and "BST" not in station: omitidos+=1; continue
             modelo=str(r.get("Model") or "").strip()
             fecha=str(r.get("Test Start Time") or "").strip(); fecha_dt=None
             for fmt in ("%Y-%m-%d %H:%M:%S","%Y-%m-%d %H:%M","%Y/%m/%d %H:%M:%S","%Y-%m-%dT%H:%M:%S"):
                 try: fecha_dt=dt.strptime(fecha,fmt); break
                 except: pass
-            datos.append((str(r.get("Serial No.") or ""),detectar_familia(modelo),modelo,
-                str(r.get("Card Type") or "").strip().upper(),station,
-                str(r.get("Machine ID") or "").strip(),str(r.get("Test Result") or "").strip().upper(),
-                str(r.get("Fault Desc") or "") or None,str(r.get("Fault Step") or "") or None,
-                str(r.get("Fault Code") or "") or None,fecha_dt,str(r.get("Log File") or "")[:200]))
+            datos.append((str(r.get("Serial No.") or ""),detectar_familia(modelo),modelo,str(r.get("Card Type") or "").strip().upper(),station,str(r.get("Machine ID") or "").strip(),str(r.get("Test Result") or "").strip().upper(),str(r.get("Fault Desc") or "") or None,str(r.get("Fault Step") or "") or None,str(r.get("Fault Code") or "") or None,fecha_dt,str(r.get("Log File") or "")[:200]))
         con=db(); cur=con.cursor()
-        execute_values(cur,"""INSERT INTO fct_bst_tests(serial,familia,modelo,subensamble,station,machine_id,test_result,fault_desc,fault_step,fault_code,test_start,log_file)
-            VALUES %s ON CONFLICT(serial,station,test_start) DO NOTHING""",datos,page_size=1000)
+        execute_values(cur,"""INSERT INTO fct_bst_tests(serial,familia,modelo,subensamble,station,machine_id,test_result,fault_desc,fault_step,fault_code,test_start,log_file) VALUES %s ON CONFLICT(serial,station,test_start) DO NOTHING""",datos,page_size=1000)
         con.commit(); cur.close(); con.close()
         return jsonify({"mensaje":f"Importados {len(datos):,} ✅ Omitidos ICT: {omitidos:,}"})
     except Exception as e:
-        import traceback; traceback.print_exc()
-        return jsonify({"error":f"{type(e).__name__}: {e}"}),500
+        import traceback; traceback.print_exc(); return jsonify({"error":f"{type(e).__name__}: {e}"}),500
 
 @app.route("/api/fct_bst/debug")
 def fct_debug():
@@ -342,8 +296,7 @@ def fct_debug():
 def npi_guardar():
     if not es_admin(): return jsonify({"error":"Solo Admin"}),403
     d=request.json or {}; con=db();cur=con.cursor()
-    cur.execute("""INSERT INTO npi_models(modelo,fase,build_date,qty_planeada,qty_construida,fix_id,set_validado,programa,fpy,owner,riesgo,gate_fixture,gate_programa,gate_material,gate_documentacion,gate_validacion)
-        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(modelo,fase) DO UPDATE SET build_date=EXCLUDED.build_date,qty_planeada=EXCLUDED.qty_planeada,qty_construida=EXCLUDED.qty_construida,fix_id=EXCLUDED.fix_id,programa=EXCLUDED.programa,fpy=EXCLUDED.fpy,owner=EXCLUDED.owner,riesgo=EXCLUDED.riesgo""",
+    cur.execute("""INSERT INTO npi_models(modelo,fase,build_date,qty_planeada,qty_construida,fix_id,set_validado,programa,fpy,owner,riesgo,gate_fixture,gate_programa,gate_material,gate_documentacion,gate_validacion) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(modelo,fase) DO UPDATE SET build_date=EXCLUDED.build_date,qty_planeada=EXCLUDED.qty_planeada,qty_construida=EXCLUDED.qty_construida,fix_id=EXCLUDED.fix_id,programa=EXCLUDED.programa,fpy=EXCLUDED.fpy,owner=EXCLUDED.owner,riesgo=EXCLUDED.riesgo""",
         (d.get("modelo"),d.get("fase"),d.get("build_date") or None,int(d.get("qty_planeada") or 0),int(d.get("qty_construida") or 0),d.get("fix_id"),d.get("set_validado","No"),d.get("programa",""),float(d.get("fpy") or 0),d.get("owner",""),d.get("riesgo",""),d.get("gate_fixture","Amarillo"),d.get("gate_programa","Amarillo"),d.get("gate_material","Amarillo"),d.get("gate_documentacion","Amarillo"),d.get("gate_validacion","Amarillo")))
     con.commit();cur.close();con.close(); return jsonify({"ok":True,"mensaje":"NPI guardado"})
 
@@ -359,21 +312,32 @@ def importar():
     import openpyxl
     f=request.files.get("file"); wb=openpyxl.load_workbook(f,data_only=True)
     if "Fixtures_Lenovo" not in wb.sheetnames: return jsonify({"error":f"Sin hoja Fixtures_Lenovo {wb.sheetnames}"}),400
+    pines={}
+    if "Set de Pines" in wb.sheetnames:
+        ws_p=wb["Set de Pines"]; headers=[c.value for c in ws_p[2]]
+        for row in ws_p.iter_rows(min_row=3,values_only=True):
+            if not row[2]: continue
+            s={}
+            for i in range(3,len(headers)):
+                if headers[i] and row[i]:
+                    s[str(headers[i]).replace(chr(10)," ")]=row[i]
+            pines[str(row[2]).strip()]=s
     ws=wb["Fixtures_Lenovo"];con=db();cur=con.cursor();n=0
     for row in ws.iter_rows(min_row=2,values_only=True):
         if not row[4]: continue
-        cur.execute("""INSERT INTO fixtures(fix_id,mp_npi,tipo,usi_id,producto,asset_number,activaciones) VALUES(%s,%s,%s,%s,%s,%s,%s)
-            ON CONFLICT(fix_id) DO UPDATE SET activaciones=EXCLUDED.activaciones,producto=EXCLUDED.producto""",
-            (str(row[4]).strip(),str(row[1] or ""),str(row[3] or ""),str(row[5] or ""),str(row[6] or ""),str(row[7] or ""),int(row[8] or 0)));n+=1
-    con.commit();cur.close();con.close(); return jsonify({"mensaje":f"Importados {n} fixtures"})
+        fix_id=str(row[4]).strip()
+        cur.execute("""INSERT INTO fixtures(fix_id,mp_npi,tipo,usi_id,producto,asset_number,activaciones,set_probes) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)
+            ON CONFLICT(fix_id) DO UPDATE SET mp_npi=EXCLUDED.mp_npi,tipo=EXCLUDED.tipo,usi_id=EXCLUDED.usi_id,producto=EXCLUDED.producto,asset_number=EXCLUDED.asset_number,activaciones=EXCLUDED.activaciones,set_probes=EXCLUDED.set_probes""",
+            (fix_id,str(row[1] or ""),str(row[3] or ""),str(row[5] or ""),str(row[6] or ""),str(int(row[7])) if isinstance(row[7],(int,float)) else str(row[7] or ""),int(row[8] or 0),json.dumps(pines.get(fix_id,{}),ensure_ascii=False)));n+=1
+    con.commit();cur.close();con.close(); return jsonify({"mensaje":f"Importados {n} fixtures con set de pines ✅"})
 
 @app.route("/export")
 def export():
     import openpyxl
     con=db();cur=con.cursor();cur.execute("SELECT * FROM fixtures ORDER BY fix_id");rows=cur.fetchall();cur.close();con.close()
     wb=openpyxl.Workbook();ws=wb.active;ws.title="Fixtures_Lenovo"
-    ws.append([None,"MP/NPI","No","Type","Fix Id","USI Id","Assembly","Asset Number","Counter"])
-    for i,r in enumerate(rows,1): ws.append([None,r["mp_npi"],i,r["tipo"],r["fix_id"],r["usi_id"],r["producto"],r["asset_number"],r["activaciones"]])
+    ws.append([None,"MP/NPI","No","Type","Fix Id","USI Id","Assembly","Asset Number","Counter","Set de Pines"])
+    for i,r in enumerate(rows,1): ws.append([None,r["mp_npi"],i,r["tipo"],r["fix_id"],r["usi_id"],r["producto"],r["asset_number"],r["activaciones"],r["set_probes"]])
     buf=io.BytesIO();wb.save(buf);buf.seek(0)
     return send_file(buf,as_attachment=True,download_name="LENOVO_2026_FIXTURE_NEON.xlsx")
 
