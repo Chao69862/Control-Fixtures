@@ -1,4 +1,4 @@
-# app.py V6.8.1 Neon - ICT parpadeo + Set de Pines + NPI + FCT/BST + Last CA
+# app.py V6.8.2 Neon - ICT + Set Pines + NPI + FCT/BST + Last CA con Borrar
 import os, io, json
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
@@ -107,7 +107,7 @@ def index():
     importar="""<div class='card p-3 mb-3'><h5>Importar Fixtures ICT</h5><input type='file' id='fExcel' class='form-control'><button class='btn btn-warning mt-2' onclick='importar()'>📥 Importar</button></div>""" if es_admin() else ""
     return render_template_string(f"""<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">{CSS}
     <div class="container-fluid p-4">{alerta}
-    <div class="d-flex justify-content-between"><h3>Fixtures ICT <span class="badge bg-success">V6.8.1</span></h3>
+    <div class="d-flex justify-content-between"><h3>Fixtures ICT <span class="badge bg-success">V6.8.2</span></h3>
     <div><a href="/npi" class="btn btn-primary">📋 NPI</a> <a href="/fct_bst" class="btn btn-success">🧪 FCT/BST</a> {admin}</div></div>
     <div class="alert alert-info">VERDE {verdes} | AMARILLO {len(amarillos)} | <span class="blink-red px-2">ROJO {len(rojos)}</span> | Avance {pct:.1f}% <a href="/export">Exportar</a></div>
     {importar}<input class="form-control mb-2" placeholder="Buscar..." onkeyup="buscar(this.value)">
@@ -187,9 +187,13 @@ def fct_bst_page():
     filas_ca=""
     for r in cur.fetchall():
         archivo=f"<a href='/api/fct_bst/ca/{r['id']}/archivo' target='_blank'>📎 {r['archivo_nombre']}</a>" if r['archivo_nombre'] else "-"
-        filas_ca+=f"<tr><td>{r['familia']}</td><td>{r['station']}</td><td>{r['machine_id'] or '-'}</td><td><b>{r['fault_desc'] or '-'}</b><br><small>{r['fault_step'] or ''}</small></td><td>{r['accion']}</td><td>{r['fecha'] or '-'}</td><td>{r['owner'] or '-'}</td><td>{archivo}</td></tr>"
+        btn_borrar=f"<button class='btn btn-sm btn-outline-danger' onclick=\"borrarCA({r['id']})\">🗑 Borrar</button>" if es_admin() else ""
+        filas_ca+=f"<tr><td>{r['familia']}</td><td>{r['station']}</td><td>{r['machine_id'] or '-'}</td><td><b>{r['fault_desc'] or '-'}</b><br><small>{r['fault_step'] or ''}</small></td><td>{r['accion']}</td><td>{r['fecha'] or '-'}</td><td>{r['owner'] or '-'}</td><td>{archivo}</td><td>{btn_borrar}</td></tr>"
     cur.execute(f"SELECT id,familia,station,fault_desc,accion,fecha,owner,archivo_nombre FROM fct_bst_ca {where} ORDER BY id DESC LIMIT 50",params)
-    filas_ca_hist="".join([f"<tr><td>{r['fecha'] or '-'}</td><td>{r['familia']}</td><td>{r['station']}</td><td>{r['fault_desc']}</td><td>{r['accion']}</td><td>{r['owner'] or '-'}</td><td>{'<a href=/api/fct_bst/ca/'+str(r['id'])+'/archivo>📎</a>' if r['archivo_nombre'] else '-'}</td></tr>" for r in cur.fetchall()])
+    filas_ca_hist=""
+    for r in cur.fetchall():
+        btn_borrar=f"<button class='btn btn-sm btn-outline-danger' onclick=\"borrarCA({r['id']})\">🗑</button>" if es_admin() else ""
+        filas_ca_hist+=f"<tr><td>{r['fecha'] or '-'}</td><td>{r['familia']}</td><td>{r['station']}</td><td>{r['fault_desc']}</td><td>{r['accion']}</td><td>{r['owner'] or '-'}</td><td>{'<a href=/api/fct_bst/ca/'+str(r['id'])+'/archivo>📎</a>' if r['archivo_nombre'] else '-'}</td><td>{btn_borrar}</td></tr>"
     cur.close(); con.close()
     titulo=familia if familia else "TODAS LAS FAMILIAS"
     def btn_fam(fam,label):
@@ -212,7 +216,7 @@ def fct_bst_page():
     </form></div>""" if es_admin() else ""
     admin="<a href='/logout' class='btn btn-danger btn-sm'>Salir</a>" if es_admin() else "<a href='/login' class='btn btn-dark btn-sm'>Admin</a>"
     return render_template_string(f"""<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">{CSS}
-    <div class="container-fluid p-4"><div class="d-flex justify-content-between"><h3>🧪 FCT / BST <span class="badge bg-success">V6.8.1</span></h3>
+    <div class="container-fluid p-4"><div class="d-flex justify-content-between"><h3>🧪 FCT / BST <span class="badge bg-success">V6.8.2</span></h3>
     <div><a href="/" class="btn btn-outline-secondary">ICT</a> <a href="/npi" class="btn btn-outline-primary">NPI</a> {admin}</div></div>
     <div class="mb-3">{botones} <span class="badge bg-primary">Seleccionada: {titulo}</span></div>
     {importar}<h4>Familia: {titulo}</h4>
@@ -225,14 +229,15 @@ def fct_bst_page():
     <div class="col"><div class="card p-3 text-center"><small>ÚLTIMA</small><h6>{total['ultima'] or '-'}</h6></div></div></div>
     <h5>1. Fallas Principales</h5><table class="table table-striped table-sm"><tr><th>Familia</th><th>Station</th><th>Machine</th><th>Falla</th><th>Cant</th><th>%</th><th>Última</th><th>Acción</th></tr>{filas_fallas or '<tr><td colspan=8>Sin datos</td></tr>'}</table>
     {form_ca}
-    <h5>2. Last CA por Modo de Falla</h5><table class="table table-striped table-sm"><tr><th>Familia</th><th>Station</th><th>Machine</th><th>Falla</th><th>Last CA</th><th>Fecha</th><th>Owner</th><th>Evidencia</th></tr>{filas_ca or '<tr><td colspan=8>Sin Last CA</td></tr>'}</table>
-    <details class="mb-4"><summary>Historial CA</summary><table class="table table-sm"><tr><th>Fecha</th><th>Familia</th><th>Station</th><th>Falla</th><th>Acción</th><th>Owner</th><th>Archivo</th></tr>{filas_ca_hist}</table></details>
+    <h5>2. Last CA por Modo de Falla</h5><table class="table table-striped table-sm"><tr><th>Familia</th><th>Station</th><th>Machine</th><th>Falla</th><th>Last CA</th><th>Fecha</th><th>Owner</th><th>Evidencia</th><th>Borrar</th></tr>{filas_ca or '<tr><td colspan=9>Sin Last CA</td></tr>'}</table>
+    <details class="mb-4"><summary>Historial CA</summary><table class="table table-sm"><tr><th>Fecha</th><th>Familia</th><th>Station</th><th>Falla</th><th>Acción</th><th>Owner</th><th>Archivo</th><th>Borrar</th></tr>{filas_ca_hist}</table></details>
     <h5>3. Lista de Equipos</h5><table class="table table-striped table-sm"><tr><th>Familia</th><th>Sub</th><th>Station</th><th>Machine</th><th>Probadas</th><th>Falladas</th><th>Yield</th><th>Primera</th><th>Última</th></tr>{filas_equipos}</table>
     <h5>4. Resumen Sub-ensamble</h5><table class="table table-striped table-sm"><tr><th>Familia</th><th>Modelo</th><th>Sub</th><th>Station</th><th>Probadas</th><th>Falladas</th><th>Yield</th><th>Equipos</th><th>Última</th></tr>{filas_resumen}</table>
     <h5>5. Histórico Mes</h5><table class="table table-striped table-sm"><tr><th>Mes</th><th>Familia</th><th>Station</th><th>Probadas</th><th>Falladas</th><th>Yield</th></tr>{filas_hist}</table></div>
     <script>
     const FAMILIA_ACTUAL="{familia}";
     function llenarCA(fam,station,machine,fault,step){{document.getElementById('ca_familia').value=fam;document.getElementById('ca_station').value=station;document.getElementById('ca_machine').value=machine;document.getElementById('ca_fault').value=fault;document.getElementById('ca_step').value=step;document.getElementById('formCA').scrollIntoView({{behavior:'smooth'}});}}
+    async function borrarCA(id){{if(!confirm('¿Borrar esta Last CA? No se puede deshacer'))return;let r=await fetch('/api/fct_bst/ca/'+id,{{method:'DELETE'}});alert(await r.text());if(r.ok)location.href='/fct_bst?familia='+encodeURIComponent(FAMILIA_ACTUAL);}}
     document.getElementById('formCA')?.addEventListener('submit',async e=>{{e.preventDefault();let r=await fetch('/api/fct_bst/ca',{{method:'POST',body:new FormData(e.target)}});alert(await r.text());if(r.ok)location.href='/fct_bst?familia='+encodeURIComponent(FAMILIA_ACTUAL);}});
     async function importarFct(){{let f=document.getElementById('fFct').files[0];if(!f)return alert('Elige CSV');let fd=new FormData();fd.append('file',f);let r=await fetch('/api/fct_bst/import',{{method:'POST',body:fd}});alert(await r.text());if(r.ok)location.href='/fct_bst?familia='+encodeURIComponent(FAMILIA_ACTUAL);}}
     </script>""")
@@ -249,6 +254,16 @@ def fct_bst_ca_guardar():
         con.commit(); cur.close(); con.close(); return jsonify({"mensaje":"Last CA guardada ✅"})
     except Exception as e:
         import traceback; traceback.print_exc(); return jsonify({"error":f"{type(e).__name__}: {e}"}),500
+
+@app.route("/api/fct_bst/ca/<int:cid>", methods=["DELETE"])
+def fct_bst_ca_borrar(cid):
+    if not es_admin(): return jsonify({"error":"Solo Admin, vuelve a entrar en /login"}),403
+    con=db(); cur=con.cursor()
+    cur.execute("DELETE FROM fct_bst_ca WHERE id=%s",(cid,))
+    borrados=cur.rowcount
+    con.commit(); cur.close(); con.close()
+    if borrados: return jsonify({"mensaje":"Last CA borrada ✅"})
+    return jsonify({"error":"No se encontró esa CA"}),404
 
 @app.route("/api/fct_bst/ca/<int:cid>/archivo")
 def fct_bst_ca_archivo(cid):
