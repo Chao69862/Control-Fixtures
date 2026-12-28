@@ -1,4 +1,4 @@
-# app.py V6.6 Neon - ICT + NPI + FCT/BST - Import rapido por lotes
+# app.py V6.7 Neon - ICT + NPI + FCT/BST - Sin pandas
 import os, io, json
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
@@ -21,6 +21,11 @@ def detectar_familia(modelo):
     for fam in FAMILIAS:
         if fam in m: return fam
     return 'OTRA'
+
+@app.errorhandler(500)
+def error_500(e):
+    import traceback; traceback.print_exc()
+    return jsonify({"error": f"500: {e}"}), 500
 
 def init_db():
     con=db(); cur=con.cursor()
@@ -90,7 +95,7 @@ def index():
     admin="<a href='/logout' class='btn btn-danger btn-sm'>Salir</a>" if es_admin() else "<a href='/login' class='btn btn-dark btn-sm'>Admin</a>"
     importar="""<div class='card p-3 mb-3'><h5>Importar Fixtures ICT</h5><input type='file' id='fExcel' class='form-control'><button class='btn btn-warning mt-2' onclick='importar()'>📥 Importar</button></div>""" if es_admin() else ""
     return render_template_string(f"""<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <div class="container-fluid p-4"><div class="d-flex justify-content-between"><h3>Fixtures ICT <span class="badge bg-success">V6.6</span></h3>
+    <div class="container-fluid p-4"><div class="d-flex justify-content-between"><h3>Fixtures ICT <span class="badge bg-success">V6.7</span></h3>
     <div><a href="/npi" class="btn btn-primary">📋 NPI</a> <a href="/fct_bst" class="btn btn-success">🧪 FCT/BST</a> {admin}</div></div>
     <div class="alert alert-info">VERDE {verdes} | AMARILLO {len(amarillos)} | ROJO {len(rojos)} | Avance {pct:.1f}% <a href="/export">Exportar</a></div>
     {importar}<input class="form-control mb-2" placeholder="Buscar..." onkeyup="buscar(this.value)">
@@ -98,7 +103,7 @@ def index():
     <script>
     function buscar(q){{q=q.toLowerCase();document.querySelectorAll('#tabla tr').forEach((tr,i)=>{{if(i)tr.style.display=tr.innerText.toLowerCase().includes(q)?'':'none'}})}}
     async function sumar(id){{let c=document.getElementById('c_'+id).value;await fetch('/api/activar',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{fix_id:id,cantidad:c}})}});location.reload();}}
-    async function importar(){{let f=document.getElementById('fExcel').files[0];if(!f)return alert('Elige Excel');let fd=new FormData();fd.append('file',f);try{{let r=await fetch('/api/import',{{method:'POST',body:fd}});let t=await r.text();alert(t);location.reload();}}catch(e){{alert('Error: '+e)}}}}
+    async function importar(){{let f=document.getElementById('fExcel').files[0];if(!f)return alert('Elige Excel');let fd=new FormData();fd.append('file',f);let r=await fetch('/api/import',{{method:'POST',body:fd}});alert(await r.text());location.reload();}}
     </script>""")
 
 @app.route("/npi")
@@ -165,7 +170,7 @@ def fct_bst_page():
     importar="""<div class='card p-3 mb-3'><h5>Importar Excel FCT/BST</h5><input type='file' id='fFct' class='form-control'><button class='btn btn-success mt-2' id='btnImport' onclick='importarFct()'>📥 Importar</button><div id='txtFct' class='mt-2'></div></div>""" if es_admin() else "<div class='alert alert-warning'>Entra como Admin para importar</div>"
     admin="<a href='/logout' class='btn btn-danger btn-sm'>Salir</a>" if es_admin() else "<a href='/login' class='btn btn-dark btn-sm'>Admin</a>"
     return render_template_string(f"""<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <div class="container-fluid p-4"><div class="d-flex justify-content-between"><h3>🧪 FCT / BST <span class="badge bg-success">V6.6</span></h3>
+    <div class="container-fluid p-4"><div class="d-flex justify-content-between"><h3>🧪 FCT / BST <span class="badge bg-success">V6.7</span></h3>
     <div><a href="/" class="btn btn-outline-secondary">ICT</a> <a href="/npi" class="btn btn-outline-primary">NPI</a> {admin}</div></div>
     <div class="mb-3"><a href="/fct_bst" class="btn btn-sm btn-dark">Todas</a> <a href="/fct_bst?familia=S219" class="btn btn-sm btn-outline-dark">S219</a> <a href="/fct_bst?familia=F4200" class="btn btn-sm btn-outline-dark">F4200</a> <a href="/fct_bst?familia=S419" class="btn btn-sm btn-outline-dark">S419</a></div>
     {importar}<h4>Familia: {titulo}</h4>
@@ -182,22 +187,14 @@ def fct_bst_page():
     <h5>4. Histórico Mes</h5><table class="table table-striped table-sm"><tr><th>Mes</th><th>Familia</th><th>Station</th><th>Probadas</th><th>Falladas</th><th>Yield</th></tr>{filas_hist}</table></div>
     <script>
     async function importarFct(){{
-      let f=document.getElementById('fFct').files[0];
-      let txt=document.getElementById('txtFct'); let btn=document.getElementById('btnImport');
+      let f=document.getElementById('fFct').files[0]; let txt=document.getElementById('txtFct'); let btn=document.getElementById('btnImport');
       if(!f){{alert('Primero elige el archivo Excel'); return;}}
       btn.disabled=true; btn.innerText='Importando... no cierres';
       txt.innerHTML='<div class="alert alert-info">Subiendo '+f.name+' ('+Math.round(f.size/1024)+' KB)... espera 30-60 seg</div>';
       let fd=new FormData(); fd.append('file',f);
-      try{{
-        let r=await fetch('/api/fct_bst/import',{{method:'POST',body:fd}});
-        let t=await r.text();
-        txt.innerHTML='<div class="alert alert-warning">Respuesta servidor ('+r.status+'): '+t+'</div>';
-        alert(t);
-        if(r.ok) location.reload();
-      }}catch(e){{
-        txt.innerHTML='<div class="alert alert-danger">Error de red / timeout: '+e+'</div>';
-        alert('Error: '+e);
-      }}
+      try{{ let r=await fetch('/api/fct_bst/import',{{method:'POST',body:fd}}); let t=await r.text();
+        txt.innerHTML='<div class="alert alert-warning">Respuesta ('+r.status+'): '+t+'</div>'; alert(t); if(r.ok) location.reload();
+      }}catch(e){{ txt.innerHTML='<div class="alert alert-danger">Error: '+e+'</div>'; alert('Error: '+e); }}
       btn.disabled=false; btn.innerText='📥 Importar';
     }}
     </script>""")
@@ -207,78 +204,57 @@ def fct_bst_import():
     if not es_admin():
         return jsonify({"error":"Solo Admin, vuelve a entrar en /login"}),403
     try:
-        import pandas as pd
+        import openpyxl
+        from datetime import datetime as dt
         f = request.files.get("file")
-        if not f:
-            return jsonify({"error":"Sin archivo"}),400
-
-        # Lee la primera hoja que tenga Serial No.
-        xls = pd.ExcelFile(f)
-        df = None
-        for hoja in xls.sheet_names:
-            tmp = pd.read_excel(xls, sheet_name=hoja, nrows=5)
-            cols = [str(c).strip() for c in tmp.columns]
+        if not f: return jsonify({"error":"Sin archivo"}),400
+        wb = openpyxl.load_workbook(f, data_only=True)
+        ws=None; headers=None
+        for nombre in wb.sheetnames:
+            hoja=wb[nombre]
+            primera=next(hoja.iter_rows(min_row=1,max_row=1,values_only=True))
+            cols=[str(x).strip() if x else "" for x in primera]
             if "Serial No." in cols:
-                df = pd.read_excel(xls, sheet_name=hoja)
-                break
-        if df is None:
-            return jsonify({"error": f"No encontre hoja con Serial No. Hojas: {xls.sheet_names}"}),400
-
-        df.columns = [str(c).strip() for c in df.columns]
-        df = df.dropna(subset=["Serial No."])
-
-        # Solo FCT / BST
-        df["Station"] = df["Station"].astype(str).str.strip().str.upper()
-        df_fct = df[df["Station"].str.contains("FCT|BST", na=False)].copy()
-        omitidos = len(df) - len(df_fct)
-
-        if len(df_fct) == 0:
-            return jsonify({"error": f"Si lei el archivo ({len(df)} filas) pero 0 son FCT/BST. Stations encontradas: {df['Station'].unique().tolist()}"}),400
-
-        # Fechas a datetime real, si viene texto lo convierte
-        df_fct["Test Start Time"] = pd.to_datetime(df_fct["Test Start Time"], errors="coerce")
-
-        datos = []
-        for _, r in df_fct.iterrows():
-            modelo = str(r.get("Model") or "").strip()
-            fecha = r.get("Test Start Time")
-            if pd.isna(fecha):
-                continue
-            datos.append((
-                str(r.get("Serial No.") or ""),
-                detectar_familia(modelo),
-                modelo,
-                str(r.get("Card Type") or "").strip().upper(),
-                str(r.get("Station") or "").strip().upper(),
-                str(r.get("Machine ID") or "").strip(),
-                str(r.get("Test Result") or "").strip().upper(),
-                str(r.get("Fault Desc") or "") if str(r.get("Fault Desc")) != "nan" else None,
-                str(r.get("Fault Step") or "") if str(r.get("Fault Step")) != "nan" else None,
-                str(r.get("Fault Code") or "") if str(r.get("Fault Code")) != "nan" else None,
-                fecha.to_pydatetime() if hasattr(fecha, "to_pydatetime") else fecha,
-                str(r.get("Log File") or "")[:200]
-            ))
-
-        con = db(); cur = con.cursor()
-        execute_values(cur, """INSERT INTO fct_bst_tests
-            (serial,familia,modelo,subensamble,station,machine_id,test_result,fault_desc,fault_step,fault_code,test_start,log_file)
-            VALUES %s ON CONFLICT(serial,station,test_start) DO NOTHING""",
-            datos, page_size=1000)
+                ws=hoja; headers=cols; break
+        if ws is None:
+            return jsonify({"error":f"No encontre hoja con Serial No. Hojas: {wb.sheetnames}"}),400
+        idx={h:i for i,h in enumerate(headers)}
+        def val(row,col):
+            i=idx.get(col); return row[i] if i is not None and i<len(row) else None
+        datos=[]; omitidos=0
+        for row in ws.iter_rows(min_row=2, values_only=True):
+            if not row or not val(row,"Serial No."): continue
+            station=str(val(row,"Station") or "").strip().upper()
+            if "FCT" not in station and "BST" not in station:
+                omitidos+=1; continue
+            modelo=str(val(row,"Model") or "").strip()
+            fecha=val(row,"Test Start Time")
+            if isinstance(fecha,str):
+                try: fecha=dt.fromisoformat(fecha.replace("Z",""))
+                except:
+                    try: fecha=dt.strptime(fecha,"%Y-%m-%d %H:%M:%S")
+                    except: fecha=None
+            datos.append((str(val(row,"Serial No.") or ""),detectar_familia(modelo),modelo,
+                str(val(row,"Card Type") or "").strip().upper(),station,
+                str(val(row,"Machine ID") or "").strip(),str(val(row,"Test Result") or "").strip().upper(),
+                str(val(row,"Fault Desc") or "") if val(row,"Fault Desc") else None,
+                str(val(row,"Fault Step") or "") if val(row,"Fault Step") else None,
+                str(val(row,"Fault Code") or "") if val(row,"Fault Code") else None,
+                fecha,str(val(row,"Log File") or "")[:200]))
+        con=db(); cur=con.cursor()
+        execute_values(cur,"""INSERT INTO fct_bst_tests(serial,familia,modelo,subensamble,station,machine_id,test_result,fault_desc,fault_step,fault_code,test_start,log_file)
+            VALUES %s ON CONFLICT(serial,station,test_start) DO NOTHING""",datos,page_size=1000)
         con.commit(); cur.close(); con.close()
-        return jsonify({"mensaje": f"Importados {len(datos):,} registros FCT/BST ✅ Omitidos ICT: {omitidos:,}"})
-
+        return jsonify({"mensaje":f"Importados {len(datos):,} registros FCT/BST ✅ Omitidos ICT: {omitidos:,}"})
     except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return jsonify({"error": f"{type(e).__name__}: {e}"}), 500
-
+        import traceback; traceback.print_exc()
+        return jsonify({"error":f"{type(e).__name__}: {e}"}),500
 
 @app.route("/api/fct_bst/debug")
 def fct_debug():
     con=db();cur=con.cursor()
     cur.execute("SELECT familia,station,COUNT(*) total FROM fct_bst_tests GROUP BY familia,station ORDER BY familia,station")
-    rows=[dict(r) for r in cur.fetchall()];cur.close();con.close()
-    return jsonify(rows)
+    rows=[dict(r) for r in cur.fetchall()];cur.close();con.close(); return jsonify(rows)
 
 @app.route("/api/npi",methods=["POST"])
 def npi_guardar():
