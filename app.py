@@ -204,43 +204,74 @@ def fct_bst_page():
 
 @app.route("/api/fct_bst/import", methods=["POST"])
 def fct_bst_import():
-    if not es_admin(): return jsonify({"error":"Solo Admin, vuelve a entrar en /login"}),403
+    if not es_admin():
+        return jsonify({"error":"Solo Admin, vuelve a entrar en /login"}),403
     try:
-        import openpyxl
-        f=request.files.get("file")
-        if not f: return jsonify({"error":"Sin archivo"}),400
-        wb=openpyxl.load_workbook(f,data_only=True,read_only=True)
-        ws=None
-        for nombre in wb.sheetnames:
-            hoja=wb[nombre]
-            primera=next(hoja.iter_rows(values_only=True),None)
-            if primera and "Serial No." in [str(x).strip() if x else "" for x in primera]:
-                ws=hoja; headers=[str(h).strip() if h else "" for h in primera]; break
-        if ws is None:
-            return jsonify({"error":f"No encontre hoja con Serial No. Hojas: {wb.sheetnames}"}),400
-        idx={h:i for i,h in enumerate(headers)}
-        def val(row,col):
-            i=idx.get(col); return row[i] if i is not None and i<len(row) else None
-        datos=[]; omitidos=0
-        for row in ws.iter_rows(min_row=2,values_only=True):
-            if not row or not val(row,"Serial No."): continue
-            station=str(val(row,"Station") or "").strip().upper()
-            if "FCT" not in station and "BST" not in station:
-                omitidos+=1; continue
-            modelo=str(val(row,"Model") or "").strip()
-            datos.append((str(val(row,"Serial No.") or ""),detectar_familia(modelo),modelo,
-                str(val(row,"Card Type") or "").strip().upper(),station,
-                str(val(row,"Machine ID") or "").strip(),str(val(row,"Test Result") or "").strip().upper(),
-                str(val(row,"Fault Desc") or "") or None,str(val(row,"Fault Step") or "") or None,
-                str(val(row,"Fault Code") or "") or None,val(row,"Test Start Time"),
-                str(val(row,"Log File") or "")[:200]))
-        con=db(); cur=con.cursor()
-        execute_values(cur,"""INSERT INTO fct_bst_tests(serial,familia,modelo,subensamble,station,machine_id,test_result,fault_desc,fault_step,fault_code,test_start,log_file)
-            VALUES %s ON CONFLICT(serial,station,test_start) DO NOTHING""",datos,page_size=1000)
+        import pandas as pd
+        f = request.files.get("file")
+        if not f:
+            return jsonify({"error":"Sin archivo"}),400
+
+        # Lee la primera hoja que tenga Serial No.
+        xls = pd.ExcelFile(f)
+        df = None
+        for hoja in xls.sheet_names:
+            tmp = pd.read_excel(xls, sheet_name=hoja, nrows=5)
+            cols = [str(c).strip() for c in tmp.columns]
+            if "Serial No." in cols:
+                df = pd.read_excel(xls, sheet_name=hoja)
+                break
+        if df is None:
+            return jsonify({"error": f"No encontre hoja con Serial No. Hojas: {xls.sheet_names}"}),400
+
+        df.columns = [str(c).strip() for c in df.columns]
+        df = df.dropna(subset=["Serial No."])
+
+        # Solo FCT / BST
+        df["Station"] = df["Station"].astype(str).str.strip().str.upper()
+        df_fct = df[df["Station"].str.contains("FCT|BST", na=False)].copy()
+        omitidos = len(df) - len(df_fct)
+
+        if len(df_fct) == 0:
+            return jsonify({"error": f"Si lei el archivo ({len(df)} filas) pero 0 son FCT/BST. Stations encontradas: {df['Station'].unique().tolist()}"}),400
+
+        # Fechas a datetime real, si viene texto lo convierte
+        df_fct["Test Start Time"] = pd.to_datetime(df_fct["Test Start Time"], errors="coerce")
+
+        datos = []
+        for _, r in df_fct.iterrows():
+            modelo = str(r.get("Model") or "").strip()
+            fecha = r.get("Test Start Time")
+            if pd.isna(fecha):
+                continue
+            datos.append((
+                str(r.get("Serial No.") or ""),
+                detectar_familia(modelo),
+                modelo,
+                str(r.get("Card Type") or "").strip().upper(),
+                str(r.get("Station") or "").strip().upper(),
+                str(r.get("Machine ID") or "").strip(),
+                str(r.get("Test Result") or "").strip().upper(),
+                str(r.get("Fault Desc") or "") if str(r.get("Fault Desc")) != "nan" else None,
+                str(r.get("Fault Step") or "") if str(r.get("Fault Step")) != "nan" else None,
+                str(r.get("Fault Code") or "") if str(r.get("Fault Code")) != "nan" else None,
+                fecha.to_pydatetime() if hasattr(fecha, "to_pydatetime") else fecha,
+                str(r.get("Log File") or "")[:200]
+            ))
+
+        con = db(); cur = con.cursor()
+        execute_values(cur, """INSERT INTO fct_bst_tests
+            (serial,familia,modelo,subensamble,station,machine_id,test_result,fault_desc,fault_step,fault_code,test_start,log_file)
+            VALUES %s ON CONFLICT(serial,station,test_start) DO NOTHING""",
+            datos, page_size=1000)
         con.commit(); cur.close(); con.close()
-        return jsonify({"mensaje":f"Importados {len(datos):,} registros FCT/BST ✅ Omitidos ICT: {omitidos:,}"})
+        return jsonify({"mensaje": f"Importados {len(datos):,} registros FCT/BST ✅ Omitidos ICT: {omitidos:,}"})
+
     except Exception as e:
-        return jsonify({"error":f"Error importando: {type(e).__name__}: {e}"}),500
+        import traceback
+        traceback.print_exc()
+        return jsonify({"error": f"{type(e).__name__}: {e}"}), 500
+
 
 @app.route("/api/fct_bst/debug")
 def fct_debug():
