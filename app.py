@@ -204,51 +204,58 @@ def fct_bst_import():
     if not es_admin():
         return jsonify({"error":"Solo Admin, vuelve a entrar en /login"}),403
     try:
-        import openpyxl
+        import csv, io
         from datetime import datetime as dt
         f = request.files.get("file")
         if not f: return jsonify({"error":"Sin archivo"}),400
-        wb = openpyxl.load_workbook(f, data_only=True)
-        ws=None; headers=None
-        for nombre in wb.sheetnames:
-            hoja=wb[nombre]
-            primera=next(hoja.iter_rows(min_row=1,max_row=1,values_only=True))
-            cols=[str(x).strip() if x else "" for x in primera]
-            if "Serial No." in cols:
-                ws=hoja; headers=cols; break
-        if ws is None:
-            return jsonify({"error":f"No encontre hoja con Serial No. Hojas: {wb.sheetnames}"}),400
-        idx={h:i for i,h in enumerate(headers)}
-        def val(row,col):
-            i=idx.get(col); return row[i] if i is not None and i<len(row) else None
-        datos=[]; omitidos=0
-        for row in ws.iter_rows(min_row=2, values_only=True):
-            if not row or not val(row,"Serial No."): continue
-            station=str(val(row,"Station") or "").strip().upper()
+
+        nombre = (f.filename or "").lower()
+        datos = []; omitidos = 0
+
+        if nombre.endswith(".csv"):
+            texto = f.read().decode("utf-8", errors="ignore")
+            lector = csv.DictReader(io.StringIO(texto))
+            filas = list(lector)
+        else:
+            return jsonify({"error":"Sube el CSV delgado FCT_BST_slim.csv, no el Excel crudo"}),400
+
+        for r in filas:
+            if not (r.get("Serial No.") or "").strip():
+                continue
+            station = str(r.get("Station") or "").strip().upper()
             if "FCT" not in station and "BST" not in station:
-                omitidos+=1; continue
-            modelo=str(val(row,"Model") or "").strip()
-            fecha=val(row,"Test Start Time")
-            if isinstance(fecha,str):
-                try: fecha=dt.fromisoformat(fecha.replace("Z",""))
-                except:
-                    try: fecha=dt.strptime(fecha,"%Y-%m-%d %H:%M:%S")
-                    except: fecha=None
-            datos.append((str(val(row,"Serial No.") or ""),detectar_familia(modelo),modelo,
-                str(val(row,"Card Type") or "").strip().upper(),station,
-                str(val(row,"Machine ID") or "").strip(),str(val(row,"Test Result") or "").strip().upper(),
-                str(val(row,"Fault Desc") or "") if val(row,"Fault Desc") else None,
-                str(val(row,"Fault Step") or "") if val(row,"Fault Step") else None,
-                str(val(row,"Fault Code") or "") if val(row,"Fault Code") else None,
-                fecha,str(val(row,"Log File") or "")[:200]))
-        con=db(); cur=con.cursor()
-        execute_values(cur,"""INSERT INTO fct_bst_tests(serial,familia,modelo,subensamble,station,machine_id,test_result,fault_desc,fault_step,fault_code,test_start,log_file)
-            VALUES %s ON CONFLICT(serial,station,test_start) DO NOTHING""",datos,page_size=1000)
+                omitidos += 1; continue
+            modelo = str(r.get("Model") or "").strip()
+            fecha = str(r.get("Test Start Time") or "").strip()
+            fecha_dt = None
+            if fecha:
+                for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+                    try:
+                        fecha_dt = dt.strptime(fecha, fmt); break
+                    except: pass
+            datos.append((
+                str(r.get("Serial No.") or ""),
+                detectar_familia(modelo), modelo,
+                str(r.get("Card Type") or "").strip().upper(), station,
+                str(r.get("Machine ID") or "").strip(),
+                str(r.get("Test Result") or "").strip().upper(),
+                str(r.get("Fault Desc") or "") or None,
+                str(r.get("Fault Step") or "") or None,
+                str(r.get("Fault Code") or "") or None,
+                fecha_dt,
+                str(r.get("Log File") or "")[:200]
+            ))
+
+        con = db(); cur = con.cursor()
+        execute_values(cur, """INSERT INTO fct_bst_tests
+            (serial,familia,modelo,subensamble,station,machine_id,test_result,fault_desc,fault_step,fault_code,test_start,log_file)
+            VALUES %s ON CONFLICT(serial,station,test_start) DO NOTHING""",
+            datos, page_size=1000)
         con.commit(); cur.close(); con.close()
-        return jsonify({"mensaje":f"Importados {len(datos):,} registros FCT/BST ✅ Omitidos ICT: {omitidos:,}"})
+        return jsonify({"mensaje": f"Importados {len(datos):,} registros FCT/BST ✅ Omitidos ICT: {omitidos:,}"})
     except Exception as e:
         import traceback; traceback.print_exc()
-        return jsonify({"error":f"{type(e).__name__}: {e}"}),500
+        return jsonify({"error": f"{type(e).__name__}: {e}"}), 500
 
 @app.route("/api/fct_bst/debug")
 def fct_debug():
