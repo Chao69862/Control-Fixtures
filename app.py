@@ -1,4 +1,4 @@
-# app.py V6.8.2 Neon - ICT + Set Pines + NPI + FCT/BST + Last CA con Borrar
+# app.py V6.9.0 Neon - ICT + Set Pines + NPI + FCT/BST + Last CA + Equipos/Spare Parts
 import os, io, json
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
@@ -49,6 +49,8 @@ def init_db():
     cur.execute("CREATE TABLE IF NOT EXISTS npi_fallas(id SERIAL PRIMARY KEY, npi_id INTEGER, falla TEXT, categoria TEXT, piezas_afectadas INTEGER DEFAULT 0, contribucion_yield NUMERIC DEFAULT 0, accion TEXT DEFAULT '', fecha TEXT)")
     cur.execute("""CREATE TABLE IF NOT EXISTS fct_bst_tests(id SERIAL PRIMARY KEY, serial TEXT, familia TEXT, modelo TEXT, subensamble TEXT, station TEXT, machine_id TEXT, test_result TEXT, fault_desc TEXT, fault_step TEXT, fault_code TEXT, test_start TIMESTAMP, log_file TEXT, UNIQUE(serial, station, test_start))""")
     cur.execute("""CREATE TABLE IF NOT EXISTS fct_bst_ca(id SERIAL PRIMARY KEY, familia TEXT, station TEXT, machine_id TEXT, fault_desc TEXT, fault_step TEXT, accion TEXT, fecha DATE, owner TEXT DEFAULT '', archivo BYTEA, archivo_nombre TEXT, creado TEXT)""")
+    cur.execute("""CREATE TABLE IF NOT EXISTS fct_bst_equipos(machine_id TEXT PRIMARY KEY, familia TEXT DEFAULT '', station TEXT DEFAULT '', foto_equipo BYTEA, foto_equipo_nombre TEXT, foto_criticas BYTEA, foto_criticas_nombre TEXT, notas TEXT DEFAULT '')""")
+    cur.execute("""CREATE TABLE IF NOT EXISTS fct_bst_spares(id SERIAL PRIMARY KEY, machine_id TEXT, parte TEXT, numero_parte TEXT, descripcion TEXT DEFAULT '', cantidad INTEGER DEFAULT 1, ubicacion TEXT DEFAULT '', critica BOOLEAN DEFAULT FALSE, foto BYTEA, foto_nombre TEXT)""")
     con.commit(); cur.close(); con.close()
 
 def estado_fixture(act):
@@ -107,7 +109,7 @@ def index():
     importar="""<div class='card p-3 mb-3'><h5>Importar Fixtures ICT</h5><input type='file' id='fExcel' class='form-control'><button class='btn btn-warning mt-2' onclick='importar()'>📥 Importar</button></div>""" if es_admin() else ""
     return render_template_string(f"""<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">{CSS}
     <div class="container-fluid p-4">{alerta}
-    <div class="d-flex justify-content-between"><h3>Fixtures ICT <span class="badge bg-success">V6.8.2</span></h3>
+    <div class="d-flex justify-content-between"><h3>Fixtures ICT <span class="badge bg-success">V6.9.0</span></h3>
     <div><a href="/npi" class="btn btn-primary">📋 NPI</a> <a href="/fct_bst" class="btn btn-success">🧪 FCT/BST</a> {admin}</div></div>
     <div class="alert alert-info">VERDE {verdes} | AMARILLO {len(amarillos)} | <span class="blink-red px-2">ROJO {len(rojos)}</span> | Avance {pct:.1f}% <a href="/export">Exportar</a></div>
     {importar}<input class="form-control mb-2" placeholder="Buscar..." onkeyup="buscar(this.value)">
@@ -175,10 +177,10 @@ def fct_bst_page():
     filas_fallas=""
     for r in cur.fetchall():
         pct=round(r['cantidad']/falladas*100,2) if falladas else 0
-        filas_fallas+=f"<tr><td>{r['familia']}</td><td>{r['station']}</td><td><b>{r['machine_id']}</b></td><td><b>{r['fault_desc'] or '-'}</b><br><small>{r['fault_step'] or ''}</small></td><td>{r['cantidad']:,}</td><td>{pct}%</td><td>{r['ultima_falla']}</td><td><button class='btn btn-sm btn-outline-danger' onclick=\"llenarCA('{r['familia']}','{r['station']}','{r['machine_id']}','{str(r['fault_desc'] or '').replace(chr(39),'')}','{str(r['fault_step'] or '').replace(chr(39),'')}')\">+ Last CA</button></td></tr>"
+        filas_fallas+=f"<tr><td>{r['familia']}</td><td>{r['station']}</td><td><a href='/equipo/{r['machine_id']}'><b>{r['machine_id']}</b> 🔧</a></td><td><b>{r['fault_desc'] or '-'}</b><br><small>{r['fault_step'] or ''}</small></td><td>{r['cantidad']:,}</td><td>{pct}%</td><td>{r['ultima_falla']}</td><td><button class='btn btn-sm btn-outline-danger' onclick=\"llenarCA('{r['familia']}','{r['station']}','{r['machine_id']}','{str(r['fault_desc'] or '').replace(chr(39),'')}','{str(r['fault_step'] or '').replace(chr(39),'')}')\">+ Last CA</button></td></tr>"
     cur.execute(f"SELECT familia,subensamble,station,machine_id,COUNT(*) probadas,SUM(CASE WHEN test_result='FAIL' THEN 1 ELSE 0 END) falladas,MIN(test_start) primera,MAX(test_start) ultima FROM fct_bst_tests {where} GROUP BY familia,subensamble,station,machine_id ORDER BY falladas DESC LIMIT 100",params)
     def yp(p,f): return round((p-f)/p*100,2) if p else 0
-    filas_equipos="".join([f"<tr><td>{r['familia']}</td><td>{r['subensamble']}</td><td>{r['station']}</td><td><b>{r['machine_id']}</b></td><td>{r['probadas']:,}</td><td>{r['falladas']:,}</td><td>{yp(r['probadas'],r['falladas'])}%</td><td>{r['primera']}</td><td>{r['ultima']}</td></tr>" for r in cur.fetchall()])
+    filas_equipos="".join([f"<tr><td>{r['familia']}</td><td>{r['subensamble']}</td><td>{r['station']}</td><td><a href='/equipo/{r['machine_id']}'><b>{r['machine_id']}</b> 🔧</a></td><td>{r['probadas']:,}</td><td>{r['falladas']:,}</td><td>{yp(r['probadas'],r['falladas'])}%</td><td>{r['primera']}</td><td>{r['ultima']}</td></tr>" for r in cur.fetchall()])
     cur.execute(f"SELECT familia,modelo,subensamble,station,COUNT(*) probadas,SUM(CASE WHEN test_result='FAIL' THEN 1 ELSE 0 END) falladas,COUNT(DISTINCT machine_id) equipos,MAX(test_start) ultima FROM fct_bst_tests {where} GROUP BY familia,modelo,subensamble,station ORDER BY familia,station",params)
     filas_resumen="".join([f"<tr><td><b>{r['familia']}</b></td><td>{r['modelo']}</td><td>{r['subensamble']}</td><td>{r['station']}</td><td>{r['probadas']:,}</td><td>{r['falladas']:,}</td><td>{yp(r['probadas'],r['falladas'])}%</td><td>{r['equipos']}</td><td>{r['ultima']}</td></tr>" for r in cur.fetchall()])
     cur.execute(f"SELECT TO_CHAR(test_start,'YYYY-MM') mes,familia,station,COUNT(*) probadas,SUM(CASE WHEN test_result='FAIL' THEN 1 ELSE 0 END) falladas FROM fct_bst_tests {where} GROUP BY mes,familia,station ORDER BY mes",params)
@@ -216,7 +218,7 @@ def fct_bst_page():
     </form></div>""" if es_admin() else ""
     admin="<a href='/logout' class='btn btn-danger btn-sm'>Salir</a>" if es_admin() else "<a href='/login' class='btn btn-dark btn-sm'>Admin</a>"
     return render_template_string(f"""<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">{CSS}
-    <div class="container-fluid p-4"><div class="d-flex justify-content-between"><h3>🧪 FCT / BST <span class="badge bg-success">V6.8.2</span></h3>
+    <div class="container-fluid p-4"><div class="d-flex justify-content-between"><h3>🧪 FCT / BST <span class="badge bg-success">V6.9.0</span></h3>
     <div><a href="/" class="btn btn-outline-secondary">ICT</a> <a href="/npi" class="btn btn-outline-primary">NPI</a> {admin}</div></div>
     <div class="mb-3">{botones} <span class="badge bg-primary">Seleccionada: {titulo}</span></div>
     {importar}<h4>Familia: {titulo}</h4>
@@ -227,6 +229,7 @@ def fct_bst_page():
     <div class="col"><div class="card p-3 text-center bg-{color_yield}"><small>YIELD</small><h2>{yield_fam}%</h2></div></div>
     <div class="col"><div class="card p-3 text-center"><small>EQUIPOS</small><h2>{total['equipos'] or 0}</h2></div></div>
     <div class="col"><div class="card p-3 text-center"><small>ÚLTIMA</small><h6>{total['ultima'] or '-'}</h6></div></div></div>
+    <div class="alert alert-info">🔧 Da click en un <b>Machine ID</b> para ver foto del equipo, partes críticas y spare parts.</div>
     <h5>1. Fallas Principales</h5><table class="table table-striped table-sm"><tr><th>Familia</th><th>Station</th><th>Machine</th><th>Falla</th><th>Cant</th><th>%</th><th>Última</th><th>Acción</th></tr>{filas_fallas or '<tr><td colspan=8>Sin datos</td></tr>'}</table>
     {form_ca}
     <h5>2. Last CA por Modo de Falla</h5><table class="table table-striped table-sm"><tr><th>Familia</th><th>Station</th><th>Machine</th><th>Falla</th><th>Last CA</th><th>Fecha</th><th>Owner</th><th>Evidencia</th><th>Borrar</th></tr>{filas_ca or '<tr><td colspan=9>Sin Last CA</td></tr>'}</table>
@@ -241,6 +244,95 @@ def fct_bst_page():
     document.getElementById('formCA')?.addEventListener('submit',async e=>{{e.preventDefault();let r=await fetch('/api/fct_bst/ca',{{method:'POST',body:new FormData(e.target)}});alert(await r.text());if(r.ok)location.href='/fct_bst?familia='+encodeURIComponent(FAMILIA_ACTUAL);}});
     async function importarFct(){{let f=document.getElementById('fFct').files[0];if(!f)return alert('Elige CSV');let fd=new FormData();fd.append('file',f);let r=await fetch('/api/fct_bst/import',{{method:'POST',body:fd}});alert(await r.text());if(r.ok)location.href='/fct_bst?familia='+encodeURIComponent(FAMILIA_ACTUAL);}}
     </script>""")
+
+@app.route("/equipo/<machine_id>")
+def equipo_page(machine_id):
+    init_db(); con=db(); cur=con.cursor()
+    cur.execute("SELECT familia,station,COUNT(*) probadas,SUM(CASE WHEN test_result='FAIL' THEN 1 ELSE 0 END) falladas,MAX(test_start) ultima FROM fct_bst_tests WHERE machine_id=%s GROUP BY familia,station",(machine_id,))
+    info=cur.fetchone()
+    cur.execute("SELECT * FROM fct_bst_equipos WHERE machine_id=%s",(machine_id,)); eq=cur.fetchone()
+    cur.execute("SELECT id,parte,numero_parte,descripcion,cantidad,ubicacion,critica,foto_nombre FROM fct_bst_spares WHERE machine_id=%s ORDER BY critica DESC,parte",(machine_id,))
+    spares=cur.fetchall(); cur.close(); con.close()
+    familia = info['familia'] if info else (eq['familia'] if eq else '')
+    station = info['station'] if info else (eq['station'] if eq else '')
+    foto_eq = f"<img src='/equipo/{machine_id}/foto/equipo' class='img-fluid rounded border'>" if eq and eq['foto_equipo_nombre'] else "<div class='alert alert-secondary'>Sin foto del equipo</div>"
+    foto_cr = f"<img src='/equipo/{machine_id}/foto/criticas' class='img-fluid rounded border'>" if eq and eq['foto_criticas_nombre'] else "<div class='alert alert-secondary'>Sin foto de partes críticas</div>"
+    filas=""
+    for s in spares:
+        foto=f"<a href='/api/spare/{s['id']}/foto' target='_blank'><img src='/api/spare/{s['id']}/foto' style='height:60px'></a>" if s['foto_nombre'] else "-"
+        borrar=f"<button class='btn btn-sm btn-outline-danger' onclick=\"borrarSpare({s['id']})\">🗑</button>" if es_admin() else ""
+        filas+=f"<tr class='{'table-danger' if s['critica'] else ''}'><td>{'🔴 ' if s['critica'] else ''}<b>{s['parte']}</b></td><td><b>{s['numero_parte']}</b></td><td>{s['descripcion'] or '-'}</td><td>{s['cantidad']}</td><td>{s['ubicacion'] or '-'}</td><td>{foto}</td><td>{borrar}</td></tr>"
+    form=f"""<div class='card p-3 mb-3'><h5>Admin - Fotos del equipo</h5>
+    <form id='formFoto' enctype='multipart/form-data' class='row g-2'>
+    <input type='hidden' name='familia' value='{familia}'><input type='hidden' name='station' value='{station}'>
+    <div class='col-md-5'><label>Foto equipo</label><input type='file' name='foto_equipo' class='form-control' accept='image/*'></div>
+    <div class='col-md-5'><label>Foto partes críticas</label><input type='file' name='foto_criticas' class='form-control' accept='image/*'></div>
+    <div class='col-md-2 d-flex align-items-end'><button class='btn btn-primary'>Guardar fotos</button></div></form></div>
+    <div class='card p-3 mb-3 border-success'><h5>Admin - Agregar Spare Part</h5>
+    <form id='formSpare' enctype='multipart/form-data' class='row g-2'>
+    <div class='col-md-3'><input name='parte' class='form-control' placeholder='Parte * ej. Pogo Pin' required></div>
+    <div class='col-md-3'><input name='numero_parte' class='form-control' placeholder='No. de parte *' required></div>
+    <div class='col-md-3'><input name='descripcion' class='form-control' placeholder='Descripción'></div>
+    <div class='col-md-1'><input type='number' name='cantidad' value='1' class='form-control'></div>
+    <div class='col-md-2'><input name='ubicacion' class='form-control' placeholder='Ubicación / Rack'></div>
+    <div class='col-md-3'><label><input type='checkbox' name='critica' value='1'> 🔴 Parte crítica</label></div>
+    <div class='col-md-5'><input type='file' name='foto' class='form-control' accept='image/*'></div>
+    <div class='col-md-4'><button class='btn btn-success'>+ Agregar spare</button></div>
+    </form></div>""" if es_admin() else "<div class='alert alert-warning'>Entra como Admin para subir fotos y spares</div>"
+    admin="<a href='/logout' class='btn btn-danger btn-sm'>Salir</a>" if es_admin() else "<a href='/login' class='btn btn-dark btn-sm'>Admin</a>"
+    return render_template_string(f"""<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">{CSS}
+    <div class="container-fluid p-4"><div class="d-flex justify-content-between"><h3>🔧 {machine_id} <span class="badge bg-primary">{familia} - {station}</span></h3>
+    <div><a href="/fct_bst?familia={familia}" class="btn btn-outline-secondary">← Volver a FCT/BST</a> {admin}</div></div>
+    <p>Probadas: <b>{info['probadas'] if info else 0}</b> | Falladas: <b class='text-danger'>{info['falladas'] if info else 0}</b> | Última: {info['ultima'] if info else '-'}</p>
+    <div class="row mb-4"><div class="col-md-6"><h5>📷 Foto del equipo</h5>{foto_eq}</div>
+    <div class="col-md-6"><h5>🔴 Partes críticas</h5>{foto_cr}</div></div>
+    {form}
+    <h5>Lista de Spare Parts</h5>
+    <table class="table table-striped table-sm"><tr><th>Parte</th><th>No. de Parte</th><th>Descripción</th><th>Cant.</th><th>Ubicación</th><th>Foto</th><th>Borrar</th></tr>{filas or '<tr><td colspan=7>Sin spares registrados</td></tr>'}</table></div>
+    <script>
+    document.getElementById('formFoto')?.addEventListener('submit',async e=>{{e.preventDefault();let r=await fetch('/api/equipo/{machine_id}/fotos',{{method:'POST',body:new FormData(e.target)}});alert(await r.text());location.reload();}});
+    document.getElementById('formSpare')?.addEventListener('submit',async e=>{{e.preventDefault();let r=await fetch('/api/equipo/{machine_id}/spare',{{method:'POST',body:new FormData(e.target)}});alert(await r.text());location.reload();}});
+    async function borrarSpare(id){{if(!confirm('¿Borrar este spare?'))return;let r=await fetch('/api/spare/'+id,{{method:'DELETE'}});alert(await r.text());location.reload();}}
+    </script>""")
+
+@app.route("/equipo/<machine_id>/foto/<tipo>")
+def equipo_foto(machine_id,tipo):
+    col="foto_equipo" if tipo=="equipo" else "foto_criticas"
+    con=db();cur=con.cursor();cur.execute(f"SELECT {col} f,{col}_nombre n FROM fct_bst_equipos WHERE machine_id=%s",(machine_id,));r=cur.fetchone();cur.close();con.close()
+    if not r or not r["f"]: return "Sin foto",404
+    return send_file(io.BytesIO(bytes(r["f"])),download_name=r["n"] or "foto.jpg")
+
+@app.route("/api/equipo/<machine_id>/fotos",methods=["POST"])
+def equipo_fotos_guardar(machine_id):
+    if not es_admin(): return jsonify({"error":"Solo Admin"}),403
+    con=db();cur=con.cursor()
+    cur.execute("INSERT INTO fct_bst_equipos(machine_id,familia,station) VALUES(%s,%s,%s) ON CONFLICT(machine_id) DO NOTHING",(machine_id,request.form.get("familia",""),request.form.get("station","")))
+    for campo in ["foto_equipo","foto_criticas"]:
+        f=request.files.get(campo)
+        if f and f.filename:
+            cur.execute(f"UPDATE fct_bst_equipos SET {campo}=%s,{campo}_nombre=%s WHERE machine_id=%s",(psycopg2.Binary(f.read()),f.filename,machine_id))
+    con.commit();cur.close();con.close();return jsonify({"mensaje":"Fotos guardadas ✅"})
+
+@app.route("/api/equipo/<machine_id>/spare",methods=["POST"])
+def spare_guardar(machine_id):
+    if not es_admin(): return jsonify({"error":"Solo Admin"}),403
+    f=request.files.get("foto");data=f.read() if f and f.filename else None
+    con=db();cur=con.cursor()
+    cur.execute("INSERT INTO fct_bst_spares(machine_id,parte,numero_parte,descripcion,cantidad,ubicacion,critica,foto,foto_nombre) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (machine_id,request.form.get("parte"),request.form.get("numero_parte"),request.form.get("descripcion",""),int(request.form.get("cantidad") or 1),request.form.get("ubicacion",""),request.form.get("critica")=="1",psycopg2.Binary(data) if data else None,f.filename if data else None))
+    con.commit();cur.close();con.close();return jsonify({"mensaje":"Spare guardado ✅"})
+
+@app.route("/api/spare/<int:sid>",methods=["DELETE"])
+def spare_borrar(sid):
+    if not es_admin(): return jsonify({"error":"Solo Admin"}),403
+    con=db();cur=con.cursor();cur.execute("DELETE FROM fct_bst_spares WHERE id=%s",(sid,));con.commit();cur.close();con.close()
+    return jsonify({"mensaje":"Spare borrado ✅"})
+
+@app.route("/api/spare/<int:sid>/foto")
+def spare_foto(sid):
+    con=db();cur=con.cursor();cur.execute("SELECT foto,foto_nombre FROM fct_bst_spares WHERE id=%s",(sid,));r=cur.fetchone();cur.close();con.close()
+    if not r or not r["foto"]: return "Sin foto",404
+    return send_file(io.BytesIO(bytes(r["foto"])),download_name=r["foto_nombre"] or "spare.jpg")
 
 @app.route("/api/fct_bst/ca", methods=["POST"])
 def fct_bst_ca_guardar():
